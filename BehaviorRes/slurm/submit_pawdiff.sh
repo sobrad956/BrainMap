@@ -1,7 +1,7 @@
 #!/bin/bash
 # Submit PawDiff.py as a Slurm array (one config per task).
 #
-# Fast pilot (3 LFP sessions, LTO lto05, spikes / LFP / fused):
+# Fast pilot (8 LFP sessions, last 25% of each session, spikes / LFP / fused):
 #   bash slurm/submit_pawdiff.sh --pilot
 #
 # Representative fold of each eval after the pilot:

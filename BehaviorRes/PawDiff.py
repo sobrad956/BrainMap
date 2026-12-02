@@ -96,12 +96,15 @@ def load_defaults():
         "brier_ms": list(BRIER_MS_DEFAULT),
         "pi_lo": 0.05,
         "pi_hi": 0.95,
-        "pilot_n_sessions": 3,
-        "pilot_epochs": 8,
-        "pilot_patience": 3,
-        "pilot_n_train_cuts": 2,
+        "residual_diffusion": True,
+        "residual_z_clip": 5.0,
+        "pilot_n_sessions": 8,
+        "pilot_epochs": 20,
+        "pilot_patience": 6,
+        "pilot_n_train_cuts": 6,
         "pilot_eval_stride": 2,
-        "pilot_encoder_epochs": 8,
+        "pilot_encoder_epochs": 12,
+        "pilot_holdout_frac": 0.25,
         "seed": 0,
     }
     if CONFIG_PATH.exists():
@@ -126,8 +129,9 @@ def apply_pilot(cfg, pilot):
     out["pilot"] = True
     out["epochs"] = int(cfg.get("pilot_epochs", 8))
     out["patience"] = int(cfg.get("pilot_patience", 3))
-    out["n_train_cuts"] = int(cfg.get("pilot_n_train_cuts", 2))
+    out["n_train_cuts"] = int(cfg.get("pilot_n_train_cuts", 6))
     out["eval_stride"] = int(cfg.get("pilot_eval_stride", 2))
+    out["pilot_holdout_frac"] = float(cfg.get("pilot_holdout_frac", 0.25))
     return out
 
 
@@ -319,10 +323,11 @@ def ddim_times(n_train, n_ddim):
 
 
 @torch.no_grad()
-def ddim_sample(model, ctx, mask, alpha_bar, n_samples, ddim_steps, horizon):
+def ddim_sample(model, ctx, mask, alpha_bar, n_samples, ddim_steps, horizon, z_clip=5.0):
     model.eval()
     b = ctx.size(0)
     dev = ctx.device
+    z_clip = float(z_clip)
     ctx_r = ctx.repeat_interleave(n_samples, 0)
     x = torch.randn(b * n_samples, horizon, device=dev)
     times = ddim_times(len(alpha_bar), ddim_steps)
@@ -333,13 +338,13 @@ def ddim_sample(model, ctx, mask, alpha_bar, n_samples, ddim_steps, horizon):
         eps = model(x, t_b, ctx_r)
         abar_t = ab[int(t)].clamp(min=1e-8)
         x0 = (x - (1.0 - abar_t).sqrt() * eps) / abar_t.sqrt()
-        x0 = x0.clamp(-8.0, 8.0)
+        x0 = x0.clamp(-z_clip, z_clip)
         if t_prev < 0:
             x = x0
         else:
             abar_p = ab[t_prev].clamp(min=1e-8)
             x = abar_p.sqrt() * x0 + (1.0 - abar_p).sqrt() * eps
-    x = x.clamp(-8.0, 8.0).view(b, n_samples, horizon)
+    x = x.clamp(-z_clip, z_clip).view(b, n_samples, horizon)
     return x
 
 
@@ -506,8 +511,11 @@ def extract_split_windows(
         hidden, last_pred = encode_last(encoder, batch, dev)
         hidden = hidden.detach().cpu().numpy()
         last_pred = last_pred.detach().cpu().numpy()
+        y_last = batch["y_last"].detach().cpu().numpy()
+        last_z = ((y_last - y_mean) / y_std).astype(np.float32)
         for j, meta in enumerate(r[1] for r in ctx_rows):
-            meta["ctx"] = hidden[j].astype(np.float32)
+            h = hidden[j].astype(np.float32)
+            meta["ctx"] = np.concatenate([h, np.array([last_z[j]], dtype=np.float32)])
             dec = float(last_pred[j]) * enc_y_std + enc_y_mean
             meta["decoder_last_raw"] = np.full(horizon, dec, dtype=np.float32)
             recs.append(meta)
@@ -611,6 +619,16 @@ def extract_split_windows(
         "y_std": y_std,
     }
     return pack
+
+
+def residual_scale_px(pack, floor=10.0):
+    """Std of (future − persist) on valid train bins, in px/s."""
+    r = np.asarray(pack["y_raw"]) - np.asarray(pack["persist_raw"])
+    m = np.asarray(pack["mask"], dtype=bool)
+    v = r[m]
+    if v.size < 8:
+        return float(floor)
+    return float(max(np.std(v), floor))
 
 
 # ---------------------------------------------------------------------------
@@ -718,6 +736,12 @@ def summarize_windows(df, prefix=""):
         row[col("n_onset_mae")] = int(np.isfinite(df["onset_mae_s"]).sum())
     if "already_moving" in df.columns:
         row[col("n_already_moving")] = int(df["already_moving"].astype(bool).sum())
+    if "early_fp_100ms" in df.columns and "already_moving" in df.columns:
+        still = ~df["already_moving"].astype(bool)
+        row[col("early_fp_100ms")] = float(df.loc[still, "early_fp_100ms"].mean()) if still.any() else float("nan")
+        row[col("n_pre_onset")] = int(still.sum())
+    if "frac_onset_at_0" in df.columns:
+        row[col("frac_onset_at_0")] = float(np.nanmean(df["frac_onset_at_0"]))
     return row
 
 
@@ -742,6 +766,8 @@ def score_pack(pack, samples_raw, gauss_mu_raw, gauss_std_raw, det_raw, hazard_p
     onset_hit = np.zeros(n, dtype=bool)
     waiting_fp = np.zeros(n, dtype=bool)
     is_wait = np.zeros(n, dtype=bool)
+    early_fp = np.zeros(n, dtype=bool)
+    frac_at0 = np.full(n, np.nan)
     med_onset = np.full(n, np.nan)
     true_rel = np.full(n, np.nan)
     p_on = {ms: np.full(n, np.nan) for ms in brier_ms}
@@ -773,6 +799,10 @@ def score_pack(pack, samples_raw, gauss_mu_raw, gauss_std_raw, det_raw, hazard_p
         no_true_in_h = not has_true
         is_wait[i] = (not already) and no_true_in_h
         waiting_fp[i] = bool(is_wait[i] and has_pred)
+        finite_samp = samp_on[np.isfinite(samp_on)]
+        frac_at0[i] = float(np.mean(np.abs(finite_samp) < 1e-9)) if finite_samp.size else float("nan")
+        still_waiting = (not already) and ((not has_true) or true_on > 0.10)
+        early_fp[i] = bool(still_waiting and has_pred and med_onset[i] <= 0.10)
         for ms in brier_ms:
             tau = float(ms) / 1000.0
             p = float(np.mean(np.isfinite(samp_on) & (samp_on <= tau)))
@@ -791,6 +821,8 @@ def score_pack(pack, samples_raw, gauss_mu_raw, gauss_std_raw, det_raw, hazard_p
     meta["true_rel_onset_s"] = true_rel
     meta["is_waiting_no_onset"] = is_wait
     meta["waiting_fp"] = waiting_fp
+    meta["early_fp_100ms"] = early_fp
+    meta["frac_onset_at_0"] = frac_at0
     already_arr = meta["already_moving"].astype(bool).to_numpy()
     for ms in brier_ms:
         meta[f"brier_{ms}ms"] = brier[ms]
@@ -869,7 +901,14 @@ def amp_enabled(dev):
     return dev.type == "cuda"
 
 
-def train_diffusion(model, loaders, cfg, alpha_bar, dev):
+def _diff_target(y, persist, y_std, res_scale, residual):
+    if not residual:
+        return y
+    return (y - persist) * float(y_std) / float(max(res_scale, 1e-6))
+
+
+def train_diffusion(model, loaders, cfg, alpha_bar, dev, y_std=1.0, res_scale=1.0):
+    residual = bool(cfg.get("residual_diffusion", True))
     opt = torch.optim.AdamW(model.parameters(), lr=float(cfg["lr"]), weight_decay=float(cfg["weight_decay"]))
     use_amp = amp_enabled(dev)
     try:
@@ -877,7 +916,7 @@ def train_diffusion(model, loaders, cfg, alpha_bar, dev):
     except (TypeError, AttributeError):
         scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
     best, bad, best_state = math.inf, 0, None
-    hist = {"train": [], "val": [], "best_epoch": 0}
+    hist = {"train": [], "val": [], "best_epoch": 0, "residual": residual, "res_scale_px": float(res_scale)}
     n_steps = int(cfg["diff_steps"])
     ab = torch.as_tensor(alpha_bar, device=dev)
     for epoch in range(1, int(cfg["epochs"]) + 1):
@@ -887,11 +926,13 @@ def train_diffusion(model, loaders, cfg, alpha_bar, dev):
             ctx = batch["ctx"].to(dev)
             y = batch["yz"].to(dev)
             mask = batch["mask"].to(dev)
-            bsz, h = y.shape
+            persist = batch["persist_z"].to(dev)
+            target = _diff_target(y, persist, y_std, res_scale, residual)
+            bsz, h = target.shape
             t = torch.randint(0, n_steps, (bsz,), device=dev)
-            eps = torch.randn_like(y)
+            eps = torch.randn_like(target)
             abar = ab[t][:, None]
-            x_t = abar.sqrt() * y + (1.0 - abar).sqrt() * eps
+            x_t = abar.sqrt() * target + (1.0 - abar).sqrt() * eps
             opt.zero_grad(set_to_none=True)
             with torch.autocast(device_type="cuda", enabled=use_amp):
                 pred = model(x_t, t, ctx)
@@ -916,11 +957,13 @@ def train_diffusion(model, loaders, cfg, alpha_bar, dev):
                 ctx = batch["ctx"].to(dev)
                 y = batch["yz"].to(dev)
                 mask = batch["mask"].to(dev)
-                bsz = y.size(0)
+                persist = batch["persist_z"].to(dev)
+                target = _diff_target(y, persist, y_std, res_scale, residual)
+                bsz = target.size(0)
                 t = torch.randint(0, n_steps, (bsz,), device=dev)
-                eps = torch.randn_like(y)
+                eps = torch.randn_like(target)
                 abar = ab[t][:, None]
-                x_t = abar.sqrt() * y + (1.0 - abar).sqrt() * eps
+                x_t = abar.sqrt() * target + (1.0 - abar).sqrt() * eps
                 with torch.autocast(device_type="cuda", enabled=use_amp):
                     pred = model(x_t, t, ctx)
                     loss = masked_mse(pred, eps, mask)
@@ -1026,12 +1069,20 @@ def predict_all(diff, det, gauss, hazard, pack, cfg, alpha_bar, dev):
     std_z = np.zeros((n, h), dtype=np.float32)
     haz = np.zeros((n, h), dtype=np.float32)
     ab = torch.as_tensor(alpha_bar, device=dev)
+    residual = bool(cfg.get("residual_diffusion", True))
+    z_clip = float(cfg.get("residual_z_clip", 5.0))
+    persist = torch.as_tensor(pack["persist_z"], device=dev)
+    y_std = float(pack["y_std"])
+    res_scale = float(pack.get("res_scale", y_std))
     for i0 in range(0, n, batch):
         sl = slice(i0, min(i0 + batch, n))
         c = ctx[sl]
-        samples_z[sl] = ddim_sample(
-            diff, c, None, ab, n_samp, int(cfg["ddim_steps"]), h
-        ).cpu().numpy()
+        samp = ddim_sample(
+            diff, c, None, ab, n_samp, int(cfg["ddim_steps"]), h, z_clip=z_clip
+        )
+        if residual:
+            samp = persist[sl].unsqueeze(1) + samp * (res_scale / max(y_std, 1e-6))
+        samples_z[sl] = samp.cpu().numpy()
         det_z[sl] = det(c).cpu().numpy()
         mu, log_std = gauss(c)
         mu_z[sl] = mu.cpu().numpy()
@@ -1039,6 +1090,7 @@ def predict_all(diff, det, gauss, hazard, pack, cfg, alpha_bar, dev):
         haz[sl] = torch.sigmoid(hazard(c)).cpu().numpy()
     y_mean, y_std = pack["y_mean"], pack["y_std"]
     samples_raw = samples_z * y_std + y_mean
+    samples_raw = np.maximum(samples_raw, 0.0)
     det_raw = det_z * y_std + y_mean
     mu_raw = mu_z * y_std + y_mean
     std_raw = std_z * y_std
@@ -1285,8 +1337,9 @@ def causality_record(cfg, encoder_name, input_name):
         ),
         "future": f"targets are paw speed in bins k+1 .. k+{bins_of(cfg['horizon_ms'], cfg['bin_ms'])}; never in the conditioner.",
         "cutoffs": "train: uniform among valid k independent of onset; eval: fixed stride, also independent of onset.",
-        "normalization": "y scaler, LFP scaler, unit CCF/rate stats fit on training trials only.",
-        "encoder": f"{encoder_name} frozen; last hidden of the context window.",
+        "normalization": "y scaler, LFP scaler, unit CCF/rate stats fit on training trials only. Diffusion residual scale is the train std of (future − persist).",
+        "encoder": f"{encoder_name} frozen; last hidden of the context window, concatenated with last observed paw speed (bin k, causal).",
+        "residual_diffusion": bool(cfg.get("residual_diffusion", True)),
         "lfp_source_leak": (
             "Stored LFP bandpower was built with sosfiltfilt / Hilbert in "
             "build_lfp_features.py, which is noncausal on the original voltage. "
@@ -1347,8 +1400,35 @@ def load_or_train_encoder(cfg, trials, tr_idx, va_idx, y_mean, y_std, stats, eva
     return model, blob, hist, st
 
 
-def job_grid(trials, evals, inputs, encoder, fold=None, single_fold=False, pilot=False):
-    specs = ec.keep_fold(ec.all_folds(trials, evals=evals), fold=fold, single_fold=single_fold)
+def session_tail_spec(trials, frac=0.25):
+    """Last `frac` of each session in trial order. Pilot holdout, not LTO 5%."""
+    df = mv.trial_frame(trials)
+    test, train = [], []
+    for eid in sorted(df.eid.unique()):
+        order = np.asarray(ec._session_order(df, eid), dtype=int)
+        n = int(order.size)
+        k = max(1, int(round(n * float(frac))))
+        if k >= n:
+            k = max(1, n // 5)
+        test.extend(int(i) for i in order[-k:])
+        train.extend(int(i) for i in order[:-k])
+    frac_pct = int(round(100 * float(frac)))
+    return {
+        "eval": "PILOT",
+        "fold": 0,
+        "fold_id": f"tail{frac_pct:02d}",
+        "train": np.asarray(train, dtype=int),
+        "test": np.asarray(test, dtype=int),
+        "note": f"last {frac:.0%} of each session in trial order (n_test={len(test)})",
+    }
+
+
+def job_grid(trials, evals, inputs, encoder, fold=None, single_fold=False, pilot=False, holdout_frac=0.25):
+    if pilot:
+        specs = [session_tail_spec(trials, holdout_frac)]
+        log(f"  pilot split: {specs[0]['note']}")
+    else:
+        specs = ec.keep_fold(ec.all_folds(trials, evals=evals), fold=fold, single_fold=single_fold)
     configs = []
     for spec in specs:
         for inp in inputs:
@@ -1364,8 +1444,20 @@ def job_grid(trials, evals, inputs, encoder, fold=None, single_fold=False, pilot
     return configs, specs
 
 
-def list_jobs_fast(evals, inputs, encoder, single_fold, pilot):
-    """LTO --single-fold (--pilot) does not need the corpus to enumerate jobs."""
+def list_jobs_fast(evals, inputs, encoder, single_fold, pilot, holdout_frac=0.25):
+    """Pilot and LTO --single-fold do not need the corpus to enumerate jobs."""
+    if pilot:
+        frac_pct = int(round(100 * float(holdout_frac)))
+        return [
+            {
+                "eval": "PILOT",
+                "fold": 0,
+                "fold_id": f"tail{frac_pct:02d}",
+                "input": inp,
+                "encoder": encoder,
+            }
+            for inp in inputs
+        ]
     if tuple(evals) != ("LTO",) or not single_fold:
         return None
     return [
@@ -1486,6 +1578,11 @@ def run_config(cfg_job, trials, specs, hyp, out_root):
         log("  skip: no valid forecasting windows")
         return None
 
+    res_scale = residual_scale_px(packs["train"])
+    for split in packs:
+        packs[split]["res_scale"] = res_scale
+    log(f"  residual scale={res_scale:.1f} px/s  y_std={float(np.asarray(y_std).reshape(-1)[0]):.1f}")
+
     ctx_dim = int(packs["train"]["ctx"].shape[1])
     dev = slurm_utils.device_of()
     alpha_bar = cosine_alpha_bar(hyp["diff_steps"])
@@ -1498,7 +1595,15 @@ def run_config(cfg_job, trials, specs, hyp, out_root):
         "val": make_loader_pack(packs["val"], False, hyp["batch"], seed),
     }
     log("  training diffusion")
-    hist_d = train_diffusion(diff, loaders, hyp, alpha_bar, dev)
+    hist_d = train_diffusion(
+        diff,
+        loaders,
+        hyp,
+        alpha_bar,
+        dev,
+        y_std=float(np.asarray(y_std).reshape(-1)[0]),
+        res_scale=res_scale,
+    )
     log("  training det / gaussian / hazard baselines")
     hist_b = train_point_heads(det, gauss, hazard, loaders, hyp, dev)
 
@@ -1508,7 +1613,8 @@ def run_config(cfg_job, trials, specs, hyp, out_root):
         diff, det, gauss, hazard, packs["test"], hyp, alpha_bar, dev
     )
     meta = score_pack(packs["test"], samples_raw, mu_raw, std_raw, det_raw, haz, hyp)
-    edges = rt_quartile_edges(meta["onset_s"])
+    trial_rt = meta.drop_duplicates(["eid", "trial_index"])["onset_s"]
+    edges = rt_quartile_edges(trial_rt)
     meta["rt_q"] = [assign_rt_q(v, edges) for v in meta["onset_s"].to_numpy()]
     meta["eval"] = eval_name
     meta["fold_id"] = fold_id
@@ -1532,6 +1638,7 @@ def run_config(cfg_job, trials, specs, hyp, out_root):
         ctx=packs["test"]["ctx"],
         y_mean=np.array(packs["test"]["y_mean"]),
         y_std=np.array(packs["test"]["y_std"]),
+        res_scale=np.array(res_scale),
         alpha_bar=alpha_bar,
     )
     write_job_figures(packs["test"], samples_raw, meta, hyp, jdir, input_name, eval_name)
@@ -1564,11 +1671,23 @@ def run_config(cfg_job, trials, specs, hyp, out_root):
         "n_train_windows": int(len(packs["train"]["meta"])),
         "n_val_windows": int(len(packs["val"]["meta"])),
         "n_test_windows": int(len(meta)),
+        "res_scale_px": res_scale,
+        "n_test_trials": int(len(test_idx)),
     }
     (jdir / "config.json").write_text(json.dumps(json_ready(dump), indent=2))
     (jdir / "causality.json").write_text(json.dumps(causality_record(hyp, encoder_name, input_name), indent=2))
 
     summary = summarize_windows(meta)
+    if int(summary.get("n_waiting_no_onset") or 0) == 0:
+        log(
+            "  WARNING: 0 waiting-no-onset windows; wait FP is undefined. "
+            "Early-FP (onset predicted within 100 ms while still waiting) is the waiting diagnostic."
+        )
+    if float(summary.get("frac_onset_at_0") or 0) > 0.8:
+        log(
+            f"  WARNING: {summary.get('frac_onset_at_0'):.2f} of sampled onsets fire at t=0; "
+            "diffusion is still collapsing to immediate movement."
+        )
     det_row = {
         "rmse": float(np.nanmean(meta["det_rmse"])),
         "crps": float("nan"),
@@ -1719,10 +1838,10 @@ def run_self_test():
     assert y.shape == (3, 50)
     loss = masked_mse(y, torch.zeros_like(y), torch.ones(3, 50, dtype=torch.bool))
     loss.backward()
-    samp = ddim_sample(model, ctx, None, torch.as_tensor(ab), 4, 20, 50)
+    samp = ddim_sample(model, ctx, None, torch.as_tensor(ab), 4, 20, 50, z_clip=5.0)
     assert samp.shape == (3, 4, 50)
     assert torch.isfinite(samp).all()
-    assert float(samp.abs().max()) <= 8.0 + 1e-5
+    assert float(samp.abs().max()) <= 5.0 + 1e-5
     on = sticky_onset_s(np.array([0, 0, 160, 160, 20], dtype=float), 150.0, 2, 0.02)
     assert np.isfinite(on) and abs(on - 0.04) < 1e-9
     none = sticky_onset_s(np.zeros(50), 150.0, 2, 0.02)
@@ -1757,6 +1876,9 @@ def run_self_test():
     ec.bind_objective(trials, "trace")
     folds = ec.lto_folds(trials)
     assert folds
+    tail = session_tail_spec(trials, 0.25)
+    assert tail["eval"] == "PILOT" and tail["test"].size >= 1
+    assert np.intersect1d(tail["train"], tail["test"]).size == 0
     log("self-test ok")
 
 
@@ -1777,7 +1899,9 @@ def run_dummy(device="auto"):
     trials = fake_trials()
     ec.annotate_trials(trials)
     ec.bind_objective(trials, "trace")
-    configs, specs = job_grid(trials, ("LTO",), INPUTS, hyp["encoder"], single_fold=True, pilot=True)
+    configs, specs = job_grid(
+        trials, ("LTO",), INPUTS, hyp["encoder"], single_fold=True, pilot=True, holdout_frac=0.25
+    )
     log(f"dummy  n_trials={len(trials)}  jobs={len(configs)}  out={out}  device={slurm_utils.device_of()}")
     # local encoder cache under dummy ExperimentsClean out
     prev_dummy = ec.DUMMY
@@ -1828,7 +1952,7 @@ def aggregate_all(out_root):
     # Brier comparison if multiple inputs
     if "input" in scores.columns:
         diff = scores[scores["method"] == "diffusion"] if "method" in scores.columns else scores
-        bcols = [c for c in diff.columns if c.startswith("brier_")]
+        bcols = [c for c in ("brier_100ms", "brier_250ms", "brier_500ms") if c in diff.columns]
         if bcols and len(diff["input"].unique()) > 1:
             fig, ax = plt.subplots(figsize=(5.6, 3.4), constrained_layout=True)
             x = np.arange(len(bcols))
@@ -1875,6 +1999,7 @@ def process(args, hyp):
         fold=args.fold,
         single_fold=args.single_fold or bool(hyp.get("pilot")),
         pilot=bool(hyp.get("pilot")),
+        holdout_frac=float(hyp.get("pilot_holdout_frac", 0.25)),
     )
     job = slurm_utils.resolve_job_index(args.job)
     if job is not None:
@@ -1911,7 +2036,7 @@ def parse_args():
     p.add_argument(
         "--pilot",
         action="store_true",
-        help="3 LFP sessions, LTO representative fold, short training. Verify the pipeline first.",
+        help="8 LFP sessions, last 25% of each session held out, residual DDPM. Verify the pipeline first.",
     )
     p.add_argument(
         "--single-fold",
@@ -1919,7 +2044,7 @@ def parse_args():
         help="One representative fold per eval (LTO 25–30% block).",
     )
     p.add_argument("--fold", type=int, default=None)
-    p.add_argument("--eval", nargs="*", default=None, choices=list(ec.EVALS))
+    p.add_argument("--eval", nargs="*", default=None, choices=list(ec.EVALS) + ["PILOT"])
     p.add_argument("--inputs", nargs="*", default=None, choices=list(INPUTS))
     p.add_argument("--encoder", default=None, choices=list(SET_ENCODERS))
     p.add_argument("--epochs", type=int, default=None)
@@ -1945,9 +2070,8 @@ def main():
     if args.pilot:
         hyp = apply_pilot(hyp, True)
         args.single_fold = True
-        if not args.eval:
-            args.eval = ["LTO"]
-            hyp["evals"] = ["LTO"]
+        args.eval = ["PILOT"]
+        hyp["evals"] = ["PILOT"]
     if not args.eval:
         args.eval = list(hyp.get("evals") or ["LTO"])
     if not args.inputs:
@@ -1960,7 +2084,14 @@ def main():
         run_dummy(device=args.device)
         return
     if args.list_jobs:
-        fast = list_jobs_fast(tuple(args.eval), tuple(args.inputs), hyp["encoder"], args.single_fold or args.pilot, args.pilot)
+        fast = list_jobs_fast(
+            tuple(args.eval),
+            tuple(args.inputs),
+            hyp["encoder"],
+            args.single_fold or args.pilot,
+            args.pilot,
+            holdout_frac=float(hyp.get("pilot_holdout_frac", 0.25)),
+        )
         if fast is not None:
             slurm_utils.print_jobs(fast)
             return
@@ -1973,6 +2104,7 @@ def main():
             fold=args.fold,
             single_fold=args.single_fold or args.pilot,
             pilot=args.pilot,
+            holdout_frac=float(hyp.get("pilot_holdout_frac", 0.25)),
         )
         slurm_utils.print_jobs(configs)
         return
