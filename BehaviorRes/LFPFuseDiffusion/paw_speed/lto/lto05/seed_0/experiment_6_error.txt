@@ -1,0 +1,23 @@
+Traceback (most recent call last):
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 2813, in _run_body
+    rows = runners[expn](ctx)
+           ^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 2186, in run_experiment_6
+    samp_s = ddim_sample(m_s, (len(te), D, T), alpha_bar, n_s, cfg["ddim_steps"], seq=seq_s, z_clip=cfg["residual_z_clip"]).cpu().numpy()
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/.venv/lib/python3.12/site-packages/torch/utils/_contextlib.py", line 116, in decorate_context
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 375, in ddim_sample
+    eps = model(x, t_b, glob=glob, seq=seq)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1751, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1762, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 319, in forward
+    x = torch.cat([x, seq], dim=1)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: Sizes of tensors must match except in dimension 1. Expected size 128 but got size 121 for tensor number 1 in the list.
