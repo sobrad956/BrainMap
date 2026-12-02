@@ -912,17 +912,46 @@ def decode_from_private(model, zc, zs, zl, batch):
 def cache_latents(kind, model, blob, trials, idx, stats, cfg, cache_path, dev):
     cache_path = Path(cache_path)
     with file_lock(cache_path.with_name(cache_path.name + ".lock")):
-        if cache_path.exists() and cache_path.stat().st_size > 0:
+        if _npz_ok(cache_path):
             return dict(np.load(cache_path, allow_pickle=True))
         try:
             return _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev, batch=4)
         except Exception as err:
+            if _npz_ok(cache_path):
+                return dict(np.load(cache_path, allow_pickle=True))
             if not _is_mem_err(err):
                 raise
             log(f"  cache {cache_path.name} OOM at batch=4 ({err}); retry batch=1")
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             return _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev, batch=1)
+
+
+def _npz_ok(path):
+    path = Path(path)
+    return path.exists() and path.stat().st_size > 0
+
+
+def _atomic_npz(path, **payload):
+    """Write an .npz atomically. NumPy appends .npz unless the temp name already ends with it."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp.npz")
+    extra = Path(str(tmp) + ".npz")
+    try:
+        np.savez_compressed(tmp, **payload)
+        src = tmp if tmp.exists() else extra
+        if not src.exists():
+            raise FileNotFoundError(f"savez wrote neither {tmp} nor {extra}")
+        os.replace(src, path)
+    finally:
+        for leftover in (tmp, extra):
+            if leftover.exists() and leftover.resolve() != path.resolve():
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+    return path
 
 
 def _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev, batch=4):
@@ -968,10 +997,7 @@ def _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_pat
                     rec["zl"] = priv["zl"][b, :T].cpu().numpy().astype(np.float32)
                 rows.append(rec)
     payload = {"kind": kind, "rows": np.array(rows, dtype=object)}
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache_path.with_name(cache_path.name + f".tmp.{os.getpid()}")
-    np.savez_compressed(tmp, **payload)
-    os.replace(tmp, cache_path)
+    _atomic_npz(cache_path, **payload)
     return payload
 
 

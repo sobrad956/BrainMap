@@ -47,6 +47,7 @@
     "horizon_ms": null,
     "seed": 0,
     "checkpoint_dir": "/common/users/so504/Desktop/BrainMap/BehaviorRes/LFPFuse/paw_speed/cache",
+    "train_encoder": 0,
     "output_dir": "/common/users/so504/Desktop/BrainMap/BehaviorRes/LFPFuseDiffusion",
     "resume": 0,
     "eval_only": 0,

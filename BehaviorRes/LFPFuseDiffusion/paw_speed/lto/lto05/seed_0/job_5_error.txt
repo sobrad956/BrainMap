@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 2700, in run
+    return _run_body(args, cfg, dummy, dev, out)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 2740, in _run_body
+    rec, blob, model, pack = load_kind(kind, bundle, args, cfg, out, dummy)
+                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 2608, in load_kind
+    packs[split] = cache_latents(kind, model, blob, bundle["trials"], idx, st, rec, cpath, dev)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 918, in cache_latents
+    return _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev, batch=4)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/common/users/so504/Desktop/BrainMap/BehaviorRes/lfpfuse_diffusion.py", line 974, in _cache_latents_compute
+    os.replace(tmp, cache_path)
+FileNotFoundError: [Errno 2] No such file or directory: '/common/users/so504/Desktop/BrainMap/BehaviorRes/LFPFuseDiffusion/paw_speed/lto/lto05/seed_0/cache/spikes_train.npz.tmp.3720875' -> '/common/users/so504/Desktop/BrainMap/BehaviorRes/LFPFuseDiffusion/paw_speed/lto/lto05/seed_0/cache/spikes_train.npz'
