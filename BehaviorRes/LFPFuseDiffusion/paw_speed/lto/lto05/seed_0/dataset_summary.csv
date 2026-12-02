@@ -1,0 +1,2 @@
+n_trials_corpus,n_mice_corpus,n_sessions_corpus,n_train,n_val,n_test,eval,fold_id,note,lfp_bands
+6082,32,52,4857,662,265,LTO,lto05,block 5: 25%–30% of each session (n_test=279),"['delta', 'theta', 'alpha', 'beta', 'low_gamma', 'high_gamma']"
