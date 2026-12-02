@@ -1,0 +1,3251 @@
+================================================================================
+COMPLETE LABORATORY RECORD
+IBL Brain-Wide Map — motor cortex, paw kinematics, still/coupled/decoupled
+regimes, behavior clustering, spike decoding, LFP, and fusion
+================================================================================
+
+This file is the exhaustive record of work in BehaviorRes / BrainMap on the
+IBL Brain-Wide Map (BWM) motor-cortex cohort. It is written so that another
+LLM, or a human who was not in the room, can reconstruct what was done,
+what was measured, what was not measured, and which numbers are allowed to
+become paper claims.
+
+It supersedes the 2026-11-30 paper briefing. Companion narrative documents
+that this file does not replace:
+
+    /Users/Stefan/Desktop/BrainMap/BehaviorRes/writeup.txt
+    /Users/Stefan/Desktop/BrainMap/BehaviorRes/writeup2.txt
+        (from-scratch scientific account of the dataset cuts; longer
+         argument, same numbers)
+
+Date of this record: 2026-12-01.
+Recordings: IBL BWM freeze 2023_12 / aggregates 2024_Q2. Neuropixels 1.0.
+Public OpenAlyx (https://openalyx.internationalbrainlab.org). No new
+recordings were made.
+
+Rule for anyone drafting a paper from this file
+-----------------------------------------------
+Section 20 lists the publishable findings. Everything else in this file is
+lab fact. Do not promote a lab fact into a main-text claim unless it is in
+Section 20. Failed, underpowered, single-fold, and untested items are
+labelled as such in place and collected again in Section 19.
+
+Never invent a number that is not here. If a number is missing, it is a
+gap (Section 19.4), not an invitation to guess.
+
+Do not glob model.pt. Do not walk JOBS directories. Scores live in
+scores.csv, named-sibling holdout files, JSON reports, and HTML.
+
+Trial-count trap (read this once)
+---------------------------------
+    Database warehouse                         30,264 trials
+    DatasetFiltered (pose + rewarded)          24,571 then 23,783 after stereo
+    ModelData (motor + contrast + duration)    19,277
+    ModelDataLeft  (wheel_paws = left)          7,173
+    ModelDataRight (wheel_paws = right)         7,225
+    ModelData both-paw (in neither twin)        4,879
+    ModelDataLeftIpsi  (left hemi, left paw)    6,819
+    ModelDataRightContra folder                 7,191
+    Decoder corpus after MIN_BINS = 13          6,225   <-- decoding n
+    Atlas "removed" (hold out 2 mice)           5,925
+    Early 2026-09 Modelv1 work                  5,752   (pre-rebuild; do not mix)
+
+    LFP attach (manifest)                       52 sessions, 7,191 trials
+    LFP EDA (motor channels, combined report)   51 sessions, 7,189 trials
+    LFP QC inspect                              4 sessions, not 52
+    LFP after MIN_BINS / LFP-present            cite the scores row, not 7,191
+
+================================================================================
+CONTENTS
+================================================================================
+
+  0   How to use this document
+  1   Scientific question
+  2   Chronology of the work (what was done, in order)
+  3   Dataset construction (every cut, with n)
+  4   Pose, cameras, speed units, used_paw
+  5   Motor regimes: still / coupled / decoupled
+  6   Effector label: wheel_paws
+  7   Laterality: ipsilateral vs contralateral folders
+  8   Trial length, contrast, and kinematic distributions
+  9   Behavior clustering
+        9.1  Why cluster at all
+        9.2  k-means (k=6) on timing/amplitude scalars
+        9.3  Length bins and hill vs peak-return shapes
+        9.4  HDBSCAN trajectory atlas (14 density modes)
+        9.5  Atlas with two mice held out (17 modes)
+        9.6  Contrast-split clustering
+        9.7  PawStrats video examples
+        9.8  What clustering was NOT used for
+ 10   Decoder methods common to all neural models
+ 11   Spike decoding: every formulation that was trained
+ 12   Spike decoding: numbers
+ 13   LFP ingest, QC, EDA, full CV, and 27-job prelim
+ 14   Spike vs LFP attention probe
+ 15   LFPFuse (390-job single-fold screen)
+ 16   Trace websites and punch-figure data
+ 17   Negative, null, and underpowered results (keep them)
+ 18   What exists in code but was NEVER run
+ 19   Gaps, caveats, claim filter
+ 20   Publishable findings (the only claims a paper may lead with)
+ 21   Figure list (existing canvases + recommended paper figures)
+ 22   Citations
+ 23   File index
+
+
+================================================================================
+0. HOW TO USE THIS DOCUMENT
+================================================================================
+
+Do:
+
+  - Treat Sections 3–9 as Methods for the dataset and behavior.
+  - Treat Sections 10–15 as Methods + Results for models.
+  - Lead any paper with held-out cross-validation (LTO / LSO-or-LOSO /
+    LMO-or-LOMO). A random 10% trial holdout is interpolation, not the
+    scientific result.
+  - Distinguish concat-bin R² (primary, SSE-weighted) from median trial
+    R², win rates, and onset MAE. Never lead with mean trial R².
+  - Keep LFPFuse 390-job numbers in "architecture screen on one fold"
+    or Supplement. They are not generalization.
+  - When discussing motor regimes or clusters, say whether they were
+    (a) a scientific description of the corpus, (b) an evaluation slice
+    scored after training, or (c) a training axis. Those three uses
+    were mixed in conversation and must not be mixed in a paper.
+
+Do not:
+
+  - Mix trial counts (see the trap above).
+  - Mix protocols: Clean LTO (20 sequential 5% blocks) is not Modelv1
+    LOSO (52 sessions) and is not a random 10% trial holdout
+    (Modelv1.py +0.367).
+  - Claim contralateral > ipsilateral decoding. There is no matched
+    transfer comparison. LeftIpsi is within-session ridge only.
+  - Claim LFP or fusion generalizes across sessions/mice.
+  - Treat LSO n=54 (PL033) or LMO = that same mouse as leave-one-session
+    / leave-one-mouse generalization for LFPFuse.
+  - Report onset_peak-loss models, BrainWideBench (2 sessions), voxel
+    CNN single-holdout 0.382, or graph/hierarchical 11-fold pilots as
+    main results.
+  - Claim that HDBSCAN cluster IDs were a trained specialist axis.
+    They were scored after the fact. Length (13–20 / 21–32 / 33+) and
+    shape (hill vs peak-return) WERE trained as subset specialists in
+    Modelv1clusters jobs 44–527.
+  - Invent citations. Use Section 22.
+
+Voice: we / this study. No hype. Honest limitations.
+
+
+================================================================================
+1. SCIENTIFIC QUESTION
+================================================================================
+
+If you want to know what motor cortex is doing during the IBL decision
+task, you should predict the paw, not the wheel.
+
+The wheel is a convenient one-dimensional object in the world. Motor
+cortex does not innervate the wheel. It innervates muscles that move the
+limb. The limb sometimes drags the wheel (COUPLED) and sometimes does
+not (DECOUPLED: a lift, a swipe, a passenger paw). Those are different
+computations. Treating wheel speed as "the movement" hides that
+difference.
+
+The original Brain-Wide Map paper (International Brain Laboratory et al.,
+Nature 2025) used wheel velocity as a movement target because it was
+already logged, it is the animal's report of the decision, and it is the
+same physical object in every lab. That was a reasonable proxy for a
+paper whose main question was "where in the brain can we read out the
+choice." It is a bad proxy for a paper whose question is "how does
+cortex generate the movement that implements the choice."
+
+Those are not the same question. This dataset is built for the second
+one.
+
+The decoding work then asks three nested questions:
+
+  Q1  Can a permutation-invariant population encoder, with no neuron
+      index and no CCF identity, reconstruct 20 ms paw-speed traces
+      on held-out time, a new session, and a new mouse?
+
+  Q2  Does that reconstruction transfer as a stereotyped timing
+      template (onset, shape of a short snap) rather than as a
+      trial-by-trial kinematic replica?
+
+  Q3  Does LFP band power, or a fusion of LFP with spikes, add
+      anything that transfers? (Answer from the data: not in full
+      CV. A private-fusion architecture looks good on one LTO block
+      and collapses on a new session.)
+
+Behavior clustering and regime labels exist so that Q1–Q3 are not
+answered on an unnamed mixture of still, coupled drags, lifts, long
+waits, and short snaps.
+
+
+================================================================================
+2. CHRONOLOGY OF THE WORK
+================================================================================
+
+This is the order things actually happened, compressed. Later sections
+give methods and numbers. The point of this list is so a reader does not
+think the atlas, the regimes, and the decoder were designed together.
+
+  1.  Load BWM motor-cortex cohort from OpenAlyx into Database
+      (warehouse: keep errors, keep no-pose sessions).
+  2.  Rebuild pose (DLC + Lightning Pose, both cameras), compute
+      native-time velocity, label still / coupled / decoupled.
+  3.  Drop no-pose sessions and unrewarded trials → DatasetFiltered.
+      Drop single-camera sessions from modeling copies (keep in
+      Database). Discretize to 20 ms, stimOn → feedback.
+  4.  Cut to ModelData: ≥5 MOp/MOs units, drop 0% contrast, drop
+      n_bins > 500.
+  5.  Label wheel_paws (which paw actually turned the wheel) by
+      coupled-time, not by pixel speed. Inspect PawStrats videos.
+  6.  Split ModelDataLeft / ModelDataRight. Measure hemisphere vs paw
+      (almost all motor units are left MOp/MOs). Build hemisphere-pure
+      LeftIpsi and RightContra. Rescale right-camera ×2, switch speed
+      to 2D hypot(vx,vy), add speedNormalized.
+  7.  Describe RightContra kinematics: n_bins vs contrast, trial-length
+      distributions, per-mouse outliers.
+  8.  Cluster behavior:
+        k-means k=6 on timing/amplitude scalars
+        HDBSCAN on PCA→UMAP of stim-aligned + onset-aligned traces
+        same atlas after holding out two mice
+        contrast-split HDBSCAN (modes are not the same at 6.25% vs 100%)
+        length bins and hill vs peak-return shapes for training
+  9.  Decode paw speed from spikes, RightContra, Formulation A then A1
+      (Control A1 is the paper architecture). Many failed or partial
+      formulations: B, C, D, voxel CNN, BrainWideBench, onset_peak
+      loss, direction head, length/shape specialists.
+ 10.  Score by atlas cluster, length, shape, contrast, onset delay —
+      after the fact for atlas IDs; as trained specialists for length
+      and shape.
+ 11.  Ingest LFP, QC four sessions, train LFP-only and naive concat
+      spikes+LFP models under the same Clean CV.
+ 12.  Attention probe on 96 trials (one session): attended-minus-uniform
+      band lift, occlusion, lag.
+ 13.  LFPFuse 390-job single-fold architecture screen (assoc × fuse ×
+      encoder × temporal × pos). Identify hard+private as the only
+      interesting architecture; it does not survive LSO/LMO on that
+      screen.
+ 14.  Build trial-trace websites (Clean, LFP, LFPFuse LTO) and a
+      punch-figure canvas (heatmaps + scatter).
+
+Nothing after step 8 was allowed to change the regime labels or the
+atlas. Clustering did not become a loss. Atlas IDs were never a
+training axis.
+
+
+================================================================================
+3. DATASET CONSTRUCTION (EVERY CUT, WITH n)
+================================================================================
+
+Nothing in BehaviorRes is a recording we made. Everything starts from
+IBL's frozen Brain-Wide Map release.
+
+Source list of (subject, date) pairs that have good MOp or MOs units:
+
+    /Users/Stefan/Desktop/MOUSELAB/BWM_2023_12_mice_with_motor_cortex_recordings.csv
+
+That CSV is the intersection of 2023_12_bwm_release.csv with sessions
+that have isolation-QC-passing MOp or MOs units. 39 mice, 67 sessions.
+
+Why not the entire BWM. Most BWM insertions are not in motor cortex.
+Visual cortex is a good place to decode the stimulus and a bad place to
+claim you are reconstructing a limb. We still keep, for each admitted
+session, EVERY probe in that session (striatum, thalamus, etc.). Motor
+cortex is the admission ticket. Feature selection is a model choice.
+
+Labs and mice in the warehouse (not all survive):
+
+    angelakilab:           NYU-21, NYU-30, NYU-37, NYU-39, NYU-48
+    churchlandlab:         CSHL049, CSHL058, CSHL059, CSHL060
+    churchlandlab_ucla:    UCLA033, UCLA034, UCLA035, UCLA037
+    cortexlab:             KS023, KS043, KS046, KS051, KS052, KS091
+    danlab:                DY_011, DY_014
+    hausserlab:            PL033
+    hoferlab:              SWC_043, SWC_061
+    mainenlab:             ZFM-01576, ZFM-01936, ZFM-01937, ZFM-02370,
+                           ZM_1897, ZM_2240, ZM_2241, ZM_2245
+    mrsicflogellab:        SWC_038
+    steinmetzlab:          NR_0027
+    wittenlab:             ibl_witten_19, ibl_witten_32
+    zadorlab:              CSH_ZAD_019, CSH_ZAD_024, CSH_ZAD_026
+
+
+3.1 Step A — Database (warehouse)
+
+Script: fullData.py
+Output: BehaviorRes/Database
+
+    39 mice, 67 sessions, 30,264 trials, 13,929 units.
+
+A trial is kept if ALL of:
+
+    (a) bwm_include is True
+    (b) actionTime = firstMovement − stimOn is in [0.08, 2.0] s
+    (c) stimOn, feedback, firstMovement are finite
+    (d) trialDuration = feedback − stimOn is > 0
+
+(b) is the BWM paper's RT window, not ours. 80 ms: a movement that
+starts 40 ms after a visual stimulus is not a decision about that
+stimulus. 2 s: the mouse has not disengaged. If our paw decoder is
+compared to their wheel decoder, the trials must match.
+
+Error trials (4,312 of 30,264; feedbackType = −1) stay in Database.
+
+Clock: t = 0 at stimulus onset. Decision-aligned, not movement-aligned.
+The BWM wheel decoder used movement alignment (firstMovement − 0.2 s
+to +1.0 s, always 60 bins). We use stimulus alignment because we want
+the still period before firstMovement to remain in the trial.
+
+Stored per trial (not exhaustive): stim_side, brightness (0, 0.0625,
+0.125, 0.25, 1.0), choice, block_prior (probabilityLeft 0.2 / 0.5 /
+0.8), reward, outcome, wheel at 1000 Hz, pose, units, spikes.
+
+Units: SpikeSortingLoader revision 2024-05-06, clusters.pqt label >= 1
+(IBL load_good_units, min_qc=1). label = (number of three tests
+passed) / 3. The three tests (brainbox.metrics.single_units):
+
+    (a) amp_median > 50 µV
+    (b) max_confidence >= 90 on sliding refractory-period test
+        (acceptable contamination 10%)
+    (c) noise_cutoff < 5 (amplitude-histogram shape)
+
+We did not invent a private SNR rule.
+
+
+3.2 Step B — native-time velocity and regimes
+
+Script: enrich_and_discretize.py (first half)
+See Section 5 for the regime machine in full.
+
+Positions are smoothed (Gaussian σ = 20 ms) then np.gradient inside
+contiguous finite segments of at least 3 samples. speed = hypot(vx, vy)
+in the image plane. (An earlier write used 3D speed whenever vz was
+finite; Step K replaced stored speed with 2D hypot and did not delete
+the column.)
+
+
+3.3 Step C — DatasetFiltered
+
+If the scientific object is the paw, a session with empty pose cannot
+answer the question.
+
+Dropped entirely (no DLC and no Lightning Pose):
+
+    KS051, KS052, ZM_1897
+    SWC_038 on 2020-07-30 (other dates of this mouse are kept)
+
+Dropped per trial: reward != 1.
+
+After this copy: 36 mice, 63 sessions, 24,571 trials, before the stereo
+cut.
+
+
+3.4 Step D — stereo required in modeling copies
+
+Two sessions had pose on only one camera:
+
+    ibl_witten_19  2020-07-23   eid 65f5c9b4-4440-48b9-b914-c593a5184a18
+        right camera only
+    CSH_ZAD_024    2020-06-08   eid 8207abc6-6b23-4762-92b4-82e05bed5143
+        left camera only
+
+xy existed. z was NaN for every sample. Deleted from DatasetFiltered
+and DatasetFilteredDiscretized; KEPT in Database.
+
+After deletion: 34 mice, 61 sessions, 23,783 trials, 12,316 units.
+
+
+3.5 Step E — 20 ms discretization
+
+Outputs: DatabaseDiscretized, DatasetFilteredDiscretized.
+
+Why 20 ms. A spike is ~1 ms. A video frame is ~7–17 ms. A short coupled
+drag might be 80–200 ms. 20 ms sits between frame rate and drag
+duration, and it is the BWM paper's bin, so "our paw decoder versus
+their wheel decoder" is not also "our 50 ms versus their 20 ms."
+
+Window: t = 0 at stimOn, through feedback (reward).
+n_bins = floor(T / 0.02). leftover < 20 ms dropped. leftover_s is
+always in [0, 0.02).
+
+    n_bins varies. That is the motor fact.
+    Still at the beginning is in the data.
+    We do not invent post-reward movement.
+    We do not stretch dt away from 20 ms.
+
+Causality in the bin:
+
+    Spikes in bin i: t in [t_left, t_right)   (left-closed, right-open)
+    Wheel and paw continuous traces: linearly interpolated at t_right
+
+Every spike in the bin occurs strictly before the behavior sample for
+that bin. No extrapolation of pose; holes stay NaN.
+
+Native still/coupled/decoupled are majority-voted inside each 20 ms
+bin. Ties: sample closest to the right edge. Empty: none / −1.
+
+spike_counts shape (n_bins, n_units), uint16. Same n_units for every
+trial of a session. Different n_bins across trials.
+
+n_bins in the 23,783 filtered discretized trials:
+    min 8, mode 14, median 18, p90 51, p99 ~300, max 65,004
+    (broken timestamps). That max is why ModelData exists.
+
+Checked: zero within-row length mismatches on all 23,783 trials.
+
+
+3.6 Step F — ModelData
+
+Three cuts, in this order.
+
+(1) At least 5 motor-cortex units in the session.
+
+    Motor cortex := brain_area startswith "MOp" or "MOs". Layers
+    included (MOp5, MOs6a, MOp2/3, ...). FRP excluded.
+
+    Why 5. One cell can show a PSTH; it cannot reconstruct a
+    continuous trajectory. Twenty would have been a prettier decoder
+    and a more biased mouse list. Named judgement call.
+
+    Eight sessions failed (motor units, filtered-set trials):
+
+        ibl_witten_32  2021-07-21    1 unit     134 trials
+        CSHL060        2020-03-11    3          629
+        CSHL058        2020-07-11    3          238
+        SWC_061        2020-11-23    4          452
+        SWC_043        2020-09-21    2          308
+        SWC_043        2020-09-16    4          378
+        UCLA035        2022-02-24    2          330
+        NYU-39         2021-05-12    1          451
+
+        2,920 trials removed with those sessions
+        Mice gone entirely: NYU-39, ibl_witten_32
+        After this cut: 20,863 trials, 53 sessions, 32 mice
+
+    When we keep a session we keep ALL its units, not only MOp/MOs.
+
+(2) Drop 0% contrast.
+
+    1,502 further trials (1,707 zero-contrast trials existed in the
+    filtered set; 205 sat in the eight sessions already gone).
+    Remaining: 19,361.
+
+    0% is a catch trial ("is anything there"), not a dim Gabor.
+    Median n_bins 31 versus 16 at 100%. Mixing 0% with 100% trains
+    the model on two tasks.
+
+(3) Drop n_bins > 500.
+
+    84 further trials. n_bins == 500 never occurs. Remaining max 494,
+    min 8. 500 bins = 10 s. The BWM RT cap is 2.0 s to FIRST movement,
+    not to reward; n_bins > 500 is a bad interval.
+
+    We dropped rather than truncated.
+
+ModelData is then:
+
+    32 mice, 53 sessions, 19,277 trials, 10,537 units
+    brightness in {0.0625, 0.125, 0.25, 1.0}
+    n_bins in [8, 494]
+    every session has >= 5 MOp/MOs units (median 39, max 226)
+    still all three effectors: left, right, both
+
+    6.25%   3,589 trials
+    12.5%   4,545
+    25%     5,281
+    100%    5,862
+
+
+3.7 Steps G–K — effector, laterality, camera scale
+
+See Sections 6, 7, and 4.3. Resulting modeling folders:
+
+    ModelDataLeft              32 mice, 53 sess, 7,173 trials, 10,537 units
+    ModelDataRight             32 mice, 53 sess, 7,225 trials, 10,537 units
+    ModelDataLeftIpsi          32 mice, 52 sess, 6,819 trials,  9,597 units
+    ModelDataRightContra       32 mice, 52 sess, 7,191 trials,  9,597 units
+
+Decoder additional cut, applied at train time not as a folder:
+
+    MIN_BINS = 13
+    RightContra 7,191 → 6,225 trials
+    966 trials shorter than 260 ms dropped because the causal
+    Transformer / GRU need a minimum sequence and because those
+    trials are almost all still-then-snap with no room to score a
+    trajectory.
+
+    6,225 is the number that appears on every atlas and every
+    decoder table unless a subset is named.
+
+
+3.8 What was NOT cut, on purpose
+
+    - Error trials stay in Database (not in ModelData).
+    - 0% contrast stays in Database / DatasetFiltered.
+    - Single-camera sessions stay in Database.
+    - Non-motor units stay in every modeling folder.
+    - Mice with few trials of the requested paw stay (ZM_2241 has 5
+      left-paw trials in ModelDataLeft; ZFM-01576 has 2 right-paw
+      trials in ModelDataRight).
+    - Bimanual trials (wheel_paws == "both", 4,879) were never given
+      their own modeling folder. They are in ModelData only.
+      Untested as a decoder corpus.
+
+
+================================================================================
+4. POSE, CAMERAS, SPEED UNITS, used_paw
+================================================================================
+
+4.1 Trackers and IBL camera vocabulary
+
+DeepLabCut (dlc) and Lightning Pose (lp) independently track body
+parts on the left and right side cameras.
+
+IBL convention (easy to get wrong):
+
+    On a given camera, paw_r is the NEAR paw (closer to that camera).
+    left-camera  paw_r = anatomical LEFT paw
+    right-camera paw_r = anatomical RIGHT paw
+    The far view of the same paw is paw_l on the opposite camera.
+
+Likelihood < 0.95 becomes NaN. We do not interpolate across long holes.
+
+Cameras are not a calibrated stereo pair and do not share a pixel grid:
+
+    left camera    1280 × 1024    60 Hz     near paw = anatomical left
+    right camera    640 ×  512   150 Hz     near paw = anatomical right
+
+One right-camera pixel covers roughly twice the scene of one
+left-camera pixel.
+
+
+4.2 What is stored per tracker
+
+    x, y in the near-camera image plane
+    z as stereo disparity, z = x_near − x_far, NOT millimetres
+    vx, vy, vz
+    speed = hypot(vx, vy)     2D image-plane; z is not in it
+    speedNormalized           speed / session typical coupled speed
+    discrete regime label     dlc_paw_state / lp_paw_state
+
+There is no camera calibration and no body-camera paw in this set.
+Claiming 3D millimetres would have been theater.
+
+
+4.3 Step K — right-camera ×2 and 2D speed
+
+Script: rescale_paw_speed.py
+Applied to every BehaviorRes folder after LeftIpsi / RightContra
+existed. Trial counts did not change.
+
+    If used_paw == "right", multiply near-camera x, y, vx, vy by 2
+    so they live in left-camera-equivalent pixels.
+    Rebuild z = x_near − x_far after that scale.
+    Replace stored speed with hypot(vx, vy).
+    speedNormalized = speed / session median coupled speed, per
+    tracker and per paw.
+
+An earlier write mixed image-plane pixels with disparity units inside
+Euclidean speed. That is why Step K exists. z and vz remain stored as
+their own channels.
+
+
+4.4 used_paw (flawed first effector label)
+
+We could not store both paws in the first pickles (size). For each
+trial we picked the near paw with higher mean image-plane speed over
+the trial, DLC first, Lightning Pose if needed, ties to left.
+
+This is a MOVEMENT heuristic, not a dominance phenotype, and not
+"who turned the wheel." A paw held against the body can wiggle fast
+in pixels without doing the task. Videos showed that constantly.
+
+used_paw is still on every trial because it is what the STORED
+dlc_* / lp_* traces actually are: the kinematics of that chosen paw.
+
+wheel_paws (Section 6) is the scientific effector label. They disagree
+on thousands of trials. That disagreement is a finding, not a bug.
+
+    ModelDataLeft:  6,015 / 7,173 have used_paw == left
+                    1,158 have used_paw == right and wheel_paws == left
+                    (stored traces are the wrong paw)
+    ModelDataRight: 4,771 / 7,225 have used_paw == right
+                    2,454 have used_paw == left and wheel_paws == right
+
+For RightContra decoding we typically restrict to used_paw == "right"
+OR we accept the stored traces as "the paw we have." The 6,225 decoder
+corpus is RightContra after MIN_BINS=13; confirm used_paw filter in
+the loader of the run you are citing. Formulation A / A1 loaders use
+the stored LP (preferred) / DLC kinematics of used_paw as the target.
+
+Limitation, named: hemisphere purity does not fix stored-trace
+mismatch. If you need guaranteed right-paw kinematics, restrict to
+used_paw == "right" or re-extract right-camera paw_r. That re-extract
+was not done for the decoder corpus.
+
+
+================================================================================
+5. MOTOR REGIMES: STILL / COUPLED / DECOUPLED
+================================================================================
+
+This is the labelling of motor regimes. It is the most important
+non-neural computation in the project. It is NOT a cluster. It is a
+rule-based state machine run at native camera time, then majority-voted
+into 20 ms bins.
+
+Code: enrich_and_discretize.py :: segment_paw_motion
+Native arrays: dlc_paw_state, lp_paw_state
+Binned arrays: majority vote per 20 ms bin, ties to the sample closest
+to the right edge.
+
+
+5.1 Why three regimes exist
+
+A wheel decoder and a paw decoder agree on STILL (nothing happening)
+and should both work on COUPLED (paw planted, wheel turning). They
+diverge on DECOUPLED: the paw is moving and the wheel is not, or not
+because of this paw. A wheel decoder is then asked to output near-zero
+while motor cortex may be highly active. A paw decoder is asked for
+the actual limb speed.
+
+If those three regimes are mixed together in training and you only
+report wheel-decoding R², a model can ignore the limb, predict the
+wheel, look good on average because coupled periods dominate the error
+when the wheel is moving, and silently fail on decoupled movement.
+That is the BWM-style analysis. We did not want that shortcut to be
+invisible.
+
+Scientific reading of the three labels (writeup2 §§8.2–8.4):
+
+    STILL. Paw not really moving, wheel not really moving. Holding a
+        posture is an active computation. "The neuron is off" is not
+        the claim. We did not test a still-only decoder. Untested:
+        whether MOp/MOs rates during still predict upcoming onset
+        better than a peri-stimulus baseline.
+
+    COUPLED. Paw moving, in contact, wheel moving. This is the regime
+        in which the BWM wheel target is a decent proxy. The plant-
+        and-drag is interactive control, not a ballistic reach. We
+        did not train a coupled-bins-only decoder as a published
+        comparison (code can mask bins; a dedicated coupled-only
+        CV was not the main table).
+
+    DECOUPLED. Lifted, OR moving while wheel idle, OR a mostly
+        vertical swipe. Movement the task pretends does not exist.
+        A decoder that fails on DECOUPLED from spikes while succeeding
+        on COUPLED is evidence that the model learned the report, not
+        the limb. We scored traces by eye and in websites; we did not
+        publish a regime-stratified R² table as a main result. That
+        table is a gap if a paper wants to make the regime argument
+        quantitative. See Section 19.4.
+
+
+5.2 Inputs to the state machine (native camera time)
+
+Per sample, after interpolating wheel velocity onto paw times:
+
+    paw speed     = hypot(vx, vy)     image plane, for the state machine
+    wheel |ω|     interpolated onto paw timestamps
+
+Adaptive thresholds with floors (cameras and mice differ; a fixed
+px/s cut is not a physical cut):
+
+    v_still    = clip(max(0.12 * p95_speed, 140), 140, 320) px/s
+    omega_move = clip(max(0.10 * p95_|wheel|, 0.30), 0.30, 1.00) rad/s
+
+The floors (140 px/s, 0.30 rad/s) stop a dead-still trial from
+promoting jitter to "movement." Same philosophy as the paper's 80 ms
+minimum RT: do not let noise become an event.
+
+Contact baseline: exponential tracker on image y (y increases
+downward, so contact is LARGE y).
+
+    follows downward quickly (40 ms) and upward slowly (280 ms)
+    so a plant updates the "floor" fast and a lift is a drop below
+    that floor
+
+    rest_horizon = 80 ms, or firstMovement clipped to [40, 120] ms
+        if first_move_s is finite and > 0
+    y_rest = nanmedian of y on t <= rest_horizon (fallback: first
+        1–8 samples)
+    lift = baseline − y
+    early_std = nanstd of rest y, floored at 1.0, default 3.0
+    lift_thr = max(14 px, 4.5 * early_std)
+
+Boolean masks:
+
+    moving       = speed >= v_still
+    wheel_moving = |ω| >= omega_move
+    lifted       = lift >= lift_thr
+    vert_lift    = moving AND |vy| >= 0.80 * max(speed, 1) AND
+                   lift > 0.5 * lift_thr
+
+Assignment (integer codes 0/1/2, then mapped to strings):
+
+    STILL      = default (code 0)
+    COUPLED    = moving AND wheel_moving AND NOT lifted     (code 1)
+    DECOUPLED  = lifted OR (moving AND NOT wheel_moving)
+                 OR vert_lift                                (code 2)
+
+Priority: decoupled is computed first as a mask; coupled requires
+not lifted. A lifted paw that is also moving the wheel is DECOUPLED
+(the plant constraint failed). That is deliberate: coupling is
+contact-plus-drag, not "wheel happened to move while the paw was in
+the air."
+
+
+5.3 Temporal clean-up (so a frame of tracker noise is not a regime)
+
+    ~60 ms majority smoother (odd window, at least 3 samples, not
+        longer than the trial)
+    45 ms minimum dwell (enforce_min_dwell)
+
+Motor primitives, if they are real, last longer than one video frame.
+If we had allowed one-frame states we would have been labeling tracker
+noise.
+
+2D speed for the state machine, not 3D: coupling is a plant-and-drag
+in the image, plus the wheel. z is noisier and sometimes missing.
+Using z in the regime label would have made the label undefined on
+exactly the sessions we were about to drop for missing z anyway.
+
+
+5.4 Why native-first, then vote into 20 ms
+
+A regime that lasts 50 ms should be decided on 60 Hz (left) or 150 Hz
+(right) data, then voted into 20 ms bins, not invented inside a 20 ms
+bin that has already averaged a plant and a lift together.
+
+If a bin contains 10 ms of still and 10 ms of coupled, majority vote
+is a hard choice. The min-dwell on the native labels already forbade
+flicker, so mixed bins should be rare-ish and should cluster at
+transitions — which are exactly the bins a model should not get a
+confident regime for.
+
+We did not quantify the mixed-bin rate in a saved table. Gap.
+
+
+5.5 Tracker preference
+
+Prefer Lightning Pose if it has a usable trace, else DLC.
+In ModelDataLeft, all 7,173 trials have wheel_paws_source == "lp"
+(that source field is about the effector label, Section 6, which
+reuses this machine). Regime labels exist for both trackers
+(dlc_paw_state, lp_paw_state) so a human can disagree.
+
+
+5.6 What we did NOT do with regimes (tested vs untested)
+
+TESTED / USED:
+
+    - Computed native-time and 20 ms labels for every trial in
+      Database, DatasetFiltered, ModelData, and descendants.
+    - Used coupled time as the input to wheel_paws (Section 6).
+    - Used session median coupled speed as the denominator of
+      speedNormalized.
+    - Looked at traces (websites, canvases, PawStrats videos) with
+      regime as a qualitative overlay.
+    - Discussed STILL / COUPLED / DECOUPLED as the scientific
+      reason to decode paw not wheel.
+
+NOT TESTED / NOT USED AS A TRAINING AXIS:
+
+    - No model was trained with regime as an input token.
+    - No model was trained with a regime-classification head as a
+      published result (a direction head and an onset head exist;
+      a 3-way regime head does not).
+    - No main-text table of concat R² stratified by fraction of
+      bins spent in each regime.
+    - No coupled-only vs decoupled-only specialist training (length
+      and shape specialists exist; regime specialists do not).
+    - No test of whether DECOUPLED bins are better predicted from
+      MOp than from wheel-related areas.
+    - No comparison of DLC vs LP regime agreement as a QC filter
+      on the decoder corpus (we trusted LP for wheel_paws).
+    - Both-paw trials were not regime-stratified for decoding
+      because they were never a decoder corpus.
+
+If a paper wants "spikes predict the limb even when the wheel is
+idle," that sentence is a hypothesis this labelling makes testable.
+It is not a result we already have as a number.
+
+
+================================================================================
+6. EFFECTOR LABEL: wheel_paws
+================================================================================
+
+Script: label_wheel_paws.py
+Patched Database, DatasetFiltered, both discretized copies, and
+ModelData. ModelDataLeft did not exist yet; it was copied afterward.
+
+6.1 Why used_paw is the wrong scientific label
+
+Somatotopy: mixing left-paw trials and right-paw trials in one
+decoder is mixing two effectors. In a ballistic lab you would never
+pool left-arm and right-arm reaches without saying so. The BWM wheel
+decoder does the equivalent by accident, because the wheel does not
+say which paw turned it.
+
+used_paw cannot fix this. Speed on the video does not equal task
+work. The other paw is often moving, held to the body, never
+planting. That is decoupled movement of a non-reporting limb.
+
+6.2 The contribution rule
+
+Reloaded BOTH near paws from OpenAlyx (left-camera paw_r and
+right-camera paw_r), reused the still/coupled/decoupled machine, and
+asked which paws spent real time in COUPLED.
+
+A paw contributes if:
+
+    time in COUPLED >= 0.080 s     (~5 frames at 60 Hz)
+    AND mean image-plane speed >= 100 px/s
+
+If both contribute, label "both" only if
+    min(coupled_s) / max(coupled_s) >= 0.40
+Otherwise the weaker paw is a hitchhiker and the label is the
+stronger one.
+
+If neither contributes: fall back to used_paw (do not invent a third
+philosophy).
+If no pose: None. That is 1,682 Database trials, exactly the four
+no-pose sessions. Zero unlabeled trials in ModelData.
+
+Why those numbers:
+
+    80 ms: longer than the 45 ms min dwell, so a flicker of coupled
+        is not "this paw did the task." Short enough that a brief
+        real plant counts.
+    100 px/s mean: on ZFM-01576, the classic left-paw mouse, the
+        other paw's mean speed is ~8–21 px/s. Real reaches 160–340
+        px/s. 100 sits between "body-held jitter" and "a drag."
+        The instantaneous coupled threshold is already ~140 px/s;
+        the trial MEAN can be lower because of still periods.
+    0.40 ratio: 80 ms of coupled on the passenger paw during a
+        400 ms primary drag is not bimanual work. Diagnosed on
+        three sessions (ZFM-01576 left-dominant, ZM_2241
+        right-dominant, CSH_ZAD_026 mixed) before running all 67.
+
+Prefer Lightning Pose if it has a usable trace, else DLC, else
+used_paw. LP's other-paw traces were cleaner (ZM_2241 other-paw
+78 px/s DLC vs 35 px/s LP). We did not require DLC and LP to agree
+on "both." That would have undercounted bimanual trials. We trusted
+LP. Videos in BehaviorRes/PawStrats exist so a human can disagree.
+
+
+6.3 Result on ModelData (19,277 trials)
+
+    left   7,173   (37.2%)
+    right  7,225   (37.5%)
+    both   4,879   (25.3%)
+
+Mice are not a left-paw species. ZFM-01576 is 97% left. ZM_2241 is
+95% right. UCLA034 is 74% both. "The IBL mouse turns with the left
+paw" is a myth that used_paw and casual watching of famous sessions
+produced. wheel_paws kills it.
+
+25% both is itself a scientific finding. Bimanual wheel turning is
+not rare. A decoder that assumes one limb is wrong for a quarter of
+ModelData. ModelDataLeft / ModelDataRight are the response: hold the
+effector fixed. The both-paw folder was never built.
+
+
+6.4 ModelDataLeft (wheel_paws == "left")
+
+    19,277 → 7,173 trials
+    32 mice, 53 sessions remain (no session had zero left trials)
+    10,537 units unchanged, 2,464 of them MOp/MOs
+
+Brightness: 6.25% 1,434; 12.5% 1,713; 25% 1,937; 100% 2,089.
+n_bins min 8, median 18, max 494.
+Choice still matches stimulus side: 3,400 left / 3,773 right.
+KS023 alone is 1,014 trials (14.1%).
+ZM_2241 5 trials, NYU-48 3 trials: kept, statistically almost absent.
+
+Full left-trial counts, largest first:
+
+    KS023 1014, NYU-30 681, CSH_ZAD_026 667, DY_011 508, PL033 508,
+    ZFM-01576 486, SWC_038 321, KS046 318, CSHL059 264, SWC_043 235,
+    ZM_2245 200, CSH_ZAD_019 188, ZM_2240 173, CSHL058 170, CSHL049 159,
+    DY_014 129, ZFM-01937 128, ZFM-01936 126, UCLA035 124, KS043 121,
+    NYU-21 109, SWC_061 102, CSHL060 90, ZFM-02370 86, UCLA037 70,
+    NR_0027 39, NYU-37 38, UCLA034 38, KS091 38, UCLA033 35,
+    ZM_2241 5, NYU-48 3
+
+
+6.5 ModelDataRight (wheel_paws == "right")
+
+    19,277 → 7,225 trials
+    32 mice, 53 sessions
+    Brightness: 6.25% 1,310; 12.5% 1,679; 25% 2,015; 100% 2,221
+    n_bins min 8, median 17, max 484
+
+Full right-trial counts, largest first:
+
+    CSH_ZAD_026 879, NR_0027 621, NYU-30 596, NYU-21 434, ZM_2241 419,
+    NYU-48 360, SWC_043 315, DY_014 307, KS046 290, KS091 275,
+    ZFM-01936 244, ZM_2245 232, CSHL059 208, PL033 203, CSHL049 202,
+    SWC_038 184, ZM_2240 169, CSHL058 146, CSHL060 142, DY_011 124,
+    KS023 117, KS043 111, CSH_ZAD_019 110, ZFM-02370 109, UCLA033 83,
+    NYU-37 73, ZFM-01937 69, UCLA037 62, UCLA035 58, SWC_061 54,
+    UCLA034 27, ZFM-01576 2
+
+A pooled ModelDataRight decoder is pulled toward CSH_ZAD_026,
+NR_0027, and NYU-30, not toward KS023. Comparing Left vs Right
+without a mouse split confounds "left vs right paw" with "which
+mice like which paw."
+
+
+================================================================================
+7. LATERALITY: IPSILATERAL VS CONTRALATERAL FOLDERS
+================================================================================
+
+7.1 Textbook and the recording grid
+
+    left MOp/MOs  ->  right paw     CONTRALATERAL
+    right MOp/MOs ->  left paw      CONTRALATERAL
+
+Allen CCF: allen_x < 0 is left hemisphere, allen_x > 0 is right.
+No motor unit sits at x = 0.
+
+Motor units in ModelData (same 2,464 cells in Left and Right folders):
+
+    Left hemisphere:  2,408 units  (97.7%)
+        MOp  1,409   (every primary-motor cell we have)
+        MOs    999
+    Right hemisphere:    56 units  ( 2.3%)
+        MOp      0
+        MOs     56
+
+    51 of 53 sessions: left motor cortex only
+     1 session: right motor cortex only
+        KS023 2019-12-10, 52 MOs, 0 MOp
+     1 session: mixed
+        CSHL058 2020-07-08, 66 left MOs + 4 right MOs
+
+Layer mix, motor set as a whole: about 85% in layer 5 or 6a.
+
+This is IBL's insertion grid, not a biological finding. The BWM paper
+planted left cortex on purpose because they expected it to represent
+contralateral (right) actions.
+
+
+7.2 Trial-weighted pairing (unit-trials)
+
+Unique units cannot differ by paw: every session has at least one
+left-paw and one right-paw trial, and the unit list does not change
+trial by trial.
+
+Trial-weighted (sum of session motor-unit counts across trials):
+
+    ModelDataLeft  (left paw, 7,173 trials):
+        left motor cortex   312,151 unit-trials   94.2%  IPSILATERAL
+        right motor cortex   19,088 unit-trials    5.8%  contralateral
+
+    ModelDataRight (right paw, 7,225 trials):
+        left motor cortex   356,013 unit-trials   99.3%  CONTRALATERAL
+        right motor cortex    2,352 unit-trials    0.7%  ipsilateral
+
+The 5.8% sliver inside ModelDataLeft is almost entirely KS023
+2019-12-10 (52 right MOs; 18,408 of 19,088 right-M1 unit-trials on
+left-paw trials, 96%). Drop KS023 and ModelDataLeft is 99.8% left
+hemisphere too.
+
+Session majority-paw vs majority-motor-hemi across 53 sessions:
+
+    25  left-paw majority,  left motor majority
+    27  right-paw majority, left motor majority
+     1  left-paw majority,  right motor majority   (KS023)
+     0  right-paw majority, right motor majority
+
+
+7.3 Hemisphere-pure copies (Step J)
+
+For a laterality test you want 100%. Delete every unit with
+allen_x > 0, remap spike_counts, drop any session with < 5 MOp/MOs
+remaining.
+
+844 right-hemisphere units come out of both copies, in 11 sessions.
+Only 56 of those 844 are MOp/MOs, all MOs, none MOp:
+    52 in KS023 2019-12-10 (MOs5)
+     4 in CSHL058 2020-07-08
+
+Exactly one session failed n_motor < 5 after the cut:
+
+    KS023  2019-12-10  cortexlab
+    eid aad23144-0e52-4eac-80c5-c4ee2decb198
+    parent Left: 354 left-paw trials; parent Right: 34 right-paw
+    after hemi cut: 96 units, 0 MOp/MOs
+
+    ModelDataLeftIpsi:    7,173 − 354 = 6,819 trials
+    ModelDataRightContra: 7,225 −  34 = 7,191 trials
+    units:                9,693 −  96 = 9,597
+
+KS023 the mouse remains via 2019-12-06 and 2019-12-08.
+
+    ModelDataLeftIpsi
+        32 mice, 52 sessions, 6,819 trials, 9,597 units
+        2,408 MOp/MOs, all left hemisphere
+        wheel_paws = left on every trial
+        100% ipsilateral pairing
+        min motor = 5 (PL033 2022-10-10)
+
+    ModelDataRightContra
+        32 mice, 52 sessions, 7,191 trials, 9,597 units
+        the same 9,597 units as LeftIpsi
+        wheel_paws = right on every trial
+        100% contralateral pairing
+
+Labs remaining (11): mainenlab 7 mice, angelakilab 4, churchlandlab 4,
+churchlandlab_ucla 4, cortexlab 4 (KS023, KS043, KS046, KS091),
+danlab 2, hoferlab 2, zadorlab 2, hausserlab 1 (PL033),
+mrsicflogellab 1 (SWC_038), steinmetzlab 1 (NR_0027).
+wittenlab is gone.
+
+
+7.4 Hypothesis these folders were built to test — UNTESTED as a
+    matched transfer comparison
+
+If contralateral CST control dominates this wheel-turn, paw-speed
+decoding from MOp/MOs should be better on ModelDataRightContra than
+on ModelDataLeftIpsi, especially in COUPLED bins, especially in MOp
+rather than MOs.
+
+STATUS: RightContra is the decoder corpus for all main tables in
+this file. LeftIpsi has within-session ridge only, not a matched
+Clean / Modelv1 transfer comparison. Do not claim contralateral >
+ipsilateral decoding. The folders exist so the test can be run.
+It has not been run as a fair fight.
+
+
+7.5 BWM authors on this (so we do not over-claim novelty of the
+    observation)
+
+They designed for contralateral forebrain. They noticed paw strategy
+varies and that the movement is not ballistic, then decoded the wheel
+anyway "for simplicity." They never labeled which paw turned the
+wheel. Our folders are that test.
+
+
+================================================================================
+8. TRIAL LENGTH, CONTRAST, AND KINEMATIC DISTRIBUTIONS
+================================================================================
+
+8.1 n_bins by stimulus brightness
+    Source: DatasetFilteredDiscretized, 23,783 trials
+    Canvas: n-bins-by-stimulus-brightness.canvas.tsx
+
+    Brightness   Trials   Share   Mode   Median   Mean    p90   p95   Max      ≤50 bins
+    0%           1,707    7.2%    14     31       86.1    114   230   35,315   69.1%
+    6.25%        4,178   17.6%    15     23       47.4     80   121    2,063   82.3%
+    12.5%        5,279   22.2%    14     20       57.6     51    83   65,004   89.7%
+    25%          5,990   25.2%    14     17       34.9     39    56   52,815   94.1%
+    100%         6,629   27.9%    13     16       20.5     30    41    1,813   96.8%
+
+    Coarse n_bins share (% of that brightness group):
+
+                8–15   16–20   21–30   31–50   51–100  101–300  301+
+    0%          17.5   14.0    18.4    19.2    18.2     9.2     3.6
+    6.25%       21.7   20.7    22.2    17.7    11.0     4.7     2.0
+    12.5%       26.8   26.5    23.0    13.4     6.8     2.5     1.1
+    25%         38.6   25.9    18.9    10.7     4.2     1.2     0.5
+    100%        49.9   24.1    16.2     6.5     2.4     0.7     0.1
+
+Harder stimuli last longer. Zero-contrast is a different task and
+was dropped at ModelData. Means are pulled by a few trials with
+extreme feedback times (max 65,004 is in the 12.5% group).
+
+
+8.2 Decoder corpus kinematics (RightContra, MIN_BINS=13, n=6,225)
+    Canvas: rightcontra-behavior-atlas.canvas.tsx
+
+    n_mice 32, n_sessions 52, mean n_bins 24.05, median 18
+
+    n_bins percentiles:  p10=14  p25=15  p50=18  p75=25  p90=38  p95=53  p99=116.28
+    peak |ω| (rad/s):    p10=1.71 p25=2.14 p50=2.73 p75=3.41 p90=4.10 p95=4.61 p99=5.51
+    peak paw (px/s):     p10=833  p25=1052 p50=1464 p75=2218 p90=3350 p95=4066 p99=5235
+    wheel onset (s):     p10=0.12 p25=0.14 p50=0.16 p75=0.22 p90=0.38
+    paw onset (s):       p10=0.10 p25=0.14 p50=0.18 p75=0.24 p90=0.36
+    wheel t-peak (s):    p10=0.22 p25=0.24 p50=0.30 p75=0.42 p90=0.64
+
+    quiet_pct (by the atlas's quiet definition) = 0.0 on this corpus
+    miss_w_on_pct = 0.0
+    miss_p_on_pct = 1.0   (1% of trials have no detected paw onset)
+
+Integer n_bins counts (decoder corpus, from length-shape canvas):
+
+    13:591  14:640  15:619  16:512  17:473  18:353  19:331  20:270
+    21:225  22:194  23:171  24:149  25:147  26:124  27:120  28:94
+    29:83   30:99   31:70   32:76   33:64   34:49   35:41   36:39
+    37:35   38:46   39:34   40:27   41:29   42:21   43:16   44:20
+    45:25   46:17   47:17   48:22   (longer bins exist; 33+ total 884)
+
+Length strata used later as a TRAINING axis:
+
+    13–20 bins (260–400 ms)   n=3,789   60.9%
+    21–32 bins (420–640 ms)   n=1,552   24.9%
+    33+  bins (>640 ms)       n=  884   14.2%
+
+Finer length groups (evaluation description, same canvas):
+
+    13–16 n=2,362   17–20 n=1,427   21–24 n=739   25–32 n=813
+    33–48 n=502     49–80 n=220     81–128 n=162
+
+
+8.3 Contrast in the decoder corpus
+
+Not the same as Section 8.1 (that was pre-ModelData). On 6,225 the
+exact per-contrast counts should be taken from the run's scores /
+the atlas split. The held-out-mice atlas corpus (5,925) used:
+
+    6.25%  1,144
+    12.5%  1,453
+    25%    1,654
+    100%   1,674
+
+Contrast is NOT a model input. 6.25% is worse to decode because those
+trials are later and longer, not because the Gabor is an input token.
+
+
+================================================================================
+9. BEHAVIOR CLUSTERING
+================================================================================
+
+Three different clustering exercises exist. They answer different
+questions. Do not cite one as if it were the other.
+
+    (A) k-means k=6 on six scalars (length, onsets, peaks, half-width).
+        Description of the 6,225 corpus. Canvas:
+        rightcontra-behavior-atlas.canvas.tsx
+        Also the source of named "atlas c0–c5" in the length-shape
+        canvas. NOT a training axis.
+
+    (B) HDBSCAN on a PCA→UMAP of stim-aligned + onset-aligned
+        wheel and paw traces. Density modes of the motor repertoire.
+        Two versions: full 6,225 (14 modes + 24% unclustered) and
+        two-mice-held-out 5,925 (17 modes). Canvases:
+        rightcontra-trajectory-atlas.canvas.tsx
+        trajectory-atlas-removed.canvas.tsx
+        NOT a training axis. Scored after the fact on Modelv1clusters.
+
+    (C) Contrast-split HDBSCAN (same atlas features, fit inside each
+        IBL Gabor contrast). Shows that pooling contrasts mixes two
+        kinematic worlds. Canvas: training-from-atlas.canvas.tsx
+        Motivated inverse-frequency sampling by contrast × length ×
+        onset, and the decision NOT to upsample 17 cluster IDs.
+
+Plus a rule-based SHAPE split used as a TRAINING axis:
+
+    (D) hill vs peak-return, from the raw paw-speed trace (peak-time
+        fraction ≥ 0.90 → hill). Modelv1clusters jobs 44–527 trained
+        specialists on length subsets and shape subsets.
+
+And a human video check:
+
+    (E) PawStrats, 8 stitched slow-motion clips.
+
+
+9.1 Why cluster at all
+
+A concat R² of 0.20 on 6,225 trials can be "the model is a timing
+template on short early snaps" or "the model reconstructs every
+kind of trial." Those are different papers. Clustering is how we
+found out it is the first one.
+
+Clustering is also how we decided what NOT to drop. Long delayed
+waits visit 22–27 mice. They are not a single broken animal. The
+atlas recommendation on those modes is "reweight / onset-align,"
+not "delete."
+
+
+9.2 k-means (k=6) on timing/amplitude scalars
+
+Features (NOT the raw waveform):
+
+    trial length (n_bins)
+    wheel onset
+    time-to-peak
+    peak |ω|
+    peak paw speed
+    half-width
+
+k-means, k=6, on the 6,225 decoder trials. Names are the median
+profile of each cluster. Every cluster appears in ≥26 mice
+(c5 long delayed (2): 26 mice; others 30–31).
+
+    id  name                  n     %      med n  peak|ω|  peak paw  onset  t-peak  tpeak_frac  mice
+    0   short · high |ω|     1494  24.00   16     3.87     1356      0.18   0.30    1.00        30
+    1   short                2458  39.49   17     2.67     1224      0.16   0.26    0.88        31
+    2   medium · fast paw     729  11.71   19     2.64     3684      0.16   0.32    0.94        31
+    3   medium · low |ω|      948  15.23   23     1.74     1678      0.18   0.30    0.72        31
+    4   long · delayed        449   7.21   48     2.32     1760      0.46   0.80    0.96        30
+    5   long · delayed (2)    147   2.36   90     2.38     1760      1.40   1.68    0.97        26
+
+    1494+2458+729+948+449+147 = 6,225. Partition of the decoder corpus.
+
+c1 "short" is the mass (39.5%): median 17 bins, onset 160 ms, peak |ω|
+2.67, paw peak ~1224 px/s, tpeak_frac 0.88 (the snap happens before
+the trial ends).
+c0 is the same length family with a bigger wheel peak and tpeak_frac
+1.0 (hill: the peak is at the end).
+c2 is the fast-paw pocket (median paw peak 3684 px/s). Concentrated
+in a few mice; see HDBSCAN NYU-48 pockets below.
+c4 and c5 are the long delayed waits. c5 is a 90-bin, 1.4 s onset
+mode. Small (2.4%) but present in 26 mice.
+
+quiet_pct inside every k-means cluster: 0.0. The decoder corpus after
+MIN_BINS=13 has no "the paw never moved" cluster. Still periods exist
+INSIDE trials (the prefix of c4/c5); they are not whole-trial still.
+
+These six IDs are the "atlas c0–c5" in the length-shape canvas
+SHAPE_CENT table (same n):
+
+    peak  short (atlas c1)           n=2458  tpeak=0.88
+    peak  medium · low |ω| (c3)      n= 948  tpeak=0.72
+    hill  short · high |ω| (c0)      n=1494  tpeak=1.00
+    hill  medium · fast paw (c2)     n= 729  tpeak=0.94
+    hill  long · delayed (c4)        n= 449  tpeak=0.96
+    hill  long · delayed (c5)        n= 147  tpeak=0.97
+
+    peak-return total  3,406
+    hill total         2,819
+
+The train-time shape rule is on the raw paw-speed trace, not on these
+IDs. Peak-in-last-10% (tpeak_frac ≥ 0.90) is the hill clause. The
+k-means IDs are a close proxy on this corpus, not the job-grid label.
+
+
+9.3 Length bins and hill vs peak-return as a TRAINING axis
+
+Modelv1clusters jobs 44–527 trained the causal Transformer three ways
+per fold: full corpus, each length subset, each shape subset. Empty
+subset × fold pairs were skipped.
+
+Length (train-time):
+
+    short  13–20 bins   n=3,789
+    mid    21–32 bins   n=1,552
+    long   33+  bins    n=  884
+
+Shape (train-time rule on the raw paw-speed trace):
+
+    peak-return   peak not in the last 10% of the trial
+    hill          peak in the last 10% (tpeak_frac ≥ 0.90)
+
+These specialists were scored against the full-corpus model on the
+same slices (see Section 12). Inverse sampling still reweighted
+contrast × length × onset × shape strata even for the full model.
+
+NOT trained: specialists on HDBSCAN density-mode IDs, specialists on
+still/coupled/decoupled, specialists on k-means c0–c5 (c0–c5 were
+scored after the fact).
+
+
+9.4 HDBSCAN trajectory atlas — full decoder corpus (n=6,225)
+
+Canvas: rightcontra-trajectory-atlas.canvas.tsx
+
+Pipeline (features, in order):
+
+    stim-aligned wheel + paw          32 dims
+    onset-aligned z-shape (wheel)     24 dims
+    onset-aligned z-shape (paw)       24 dims
+    timing / amplitude / lag / Pearson-to-medoid / area scalars
+    → StandardScaler
+    → PCA, 56 components, 92.2% variance
+      (leading %var: 13.98, 8.48, 6.72, 5.13, 4.19, 3.89, 2.96,
+       2.83, 2.45, 2.13, 1.98, 1.82, 1.72, 1.65, 1.64, 1.43, ...)
+    → UMAP 2D
+    → HDBSCAN  min_cluster_size=70, min_samples=12
+    → k-NN rarity = mean PCA distance to 15 nearest neighbors,
+      percentile rank
+
+This is the Berman et al. 2014 "behavioral density on a t-SNE / UMAP
+map, then watershed / HDBSCAN" move, applied to wheel+paw traces
+instead of spectrograms of pose. It is unsupervised description of
+the repertoire, not a neural clustering.
+
+Corpus summary:
+
+    n=6,225  mice=32  density modes=14  unclustered (HDBSCAN noise)=1,491
+    noise_pct=23.95%
+    drop recommendation (unclustered ∩ rarity ≥ p95): n=143 (2.3%),
+        26 mice
+    median n_bins=18  median peak |ω|=2.727  median peak paw=1464.2
+
+14 density modes (names are post-hoc from median traces, not from
+the algorithm):
+
+    id  n     %      mice  med_n  med_|ω|  med_paw  onset  pearson  lag   rec        name
+     0  1092  17.54   31    15     3.20     1115     0.16   0.987    −1    keep        canonical short snap
+     1   585   9.40   30    19     2.58     1326     0.22   0.971    −1    keep        standard medium turn
+     2   560   9.00   30    27     2.03     1633     0.16   0.836     0    keep        slow low-|ω| stretch
+     3   495   7.95   29    15     2.54     1946     0.14   0.932    +1    keep        short high-paw
+     4   413   6.63   31    13     3.44     1283     0.14   0.988    −1    keep        shortest high-|ω| spike
+     5   291   4.67   31    80     2.32     1803     0.92   0.887     0    reweight    long delayed wait
+     6   276   4.43   22    16     3.09     2116     0.14   0.861    −4    keep        short high-paw (NYU)
+     7   255   4.10   27    33     2.50     1757     0.38   0.916    −2    keep        medium-late turn
+     8   188   3.02   21    20     2.78     2696     0.20   0.881    −7    keep        fast paw (NYU-48)
+     9   156   2.51   23    23     3.23     1511     0.30   0.977    −1    keep        medium high-|ω|
+    10   124   1.99   28    27     2.88     1344     0.34   0.974    −1    keep        medium mid-onset
+    11   116   1.86   26    41     2.67     1703     0.58   0.909    −2    reweight    delayed medium wait
+    12   109   1.75   18    25     3.07     2527     0.20   0.898   −10    keep        paw-leads-wheel
+    13    74   1.19   20    20     1.76     1396     0.16   0.873  −0.5    keep        quiet medium |ω|
+
+    Assigned: 4,734  Unclustered: 1,491  Total: 6,225
+
+lag is median bins of paw vs wheel (negative = paw leads).
+pearson is median Pearson of the trial's wheel trace to the cluster
+medoid.
+rec is the atlas recommendation for TRAINING, not a drop from the
+folder: "keep" or "reweight." Nothing in rec="reweight" was deleted
+from the decoder corpus.
+
+Mass is spread. There is no single blob that is "the behavior."
+Mode 0 is 17.5% of trials, in 31 of 32 mice. The unclustered fringe
+is larger than any single mode (24%).
+
+Lab-idiosyncratic pockets (still real kinematics, not noise):
+
+    Mode 6 "short high-paw (NYU)": 29.3% NYU-30, 18.8% NYU-48, 14.5%
+        NYU-21. 22 mice visit, but NYU labs dominate.
+    Mode 8 "fast paw (NYU-48)": 36.2% NYU-48. Peak paw 2696 px/s.
+    Mode 12 "paw-leads-wheel": 22.0% NYU-48, lag −10 bins (~200 ms).
+
+Recommended actions from the atlas (NOT applied as folder cuts):
+
+    Unclustered ∩ rarity ≥ p95
+        n=143 (2.3%), 26 mice
+        do: drop from the evaluation cohort (keep in a robustness
+            split)
+        why: rare geometry + density outliers, not a second mode
+             with enough mass to learn
+        STATUS: recommended, not applied as a hard decoder filter.
+        The 6,225 includes these 143.
+
+    Long trials (≥53 bins, p95 length)
+        n=319 (5.12%), 31 mice
+        do: do not drop globally. Reweight / onset-align so idle
+            prefix does not dominate MSE.
+        why: late-start turns, same shape after onset. Stim-aligned
+             models see long zeros.
+        STATUS: inverse-frequency sampling by length was used in
+        Modelv1clusters. Onset head was added. Global drop was
+        refused.
+
+    High paw speed (p95)
+        n=312 (5.01%), 27 mice
+        do: optional session filter for a "typical-paw" eval set;
+            keep in training with robust / z-scored loss.
+        why: concentrated in a few mice (tracking or gait), not
+             sprinkled uniformly.
+        STATUS: optional, not applied as a folder cut. z-scored
+        trial-balanced MSE is the default loss.
+
+The 12 most isolated unclustered trials were inspected as galleries
+on the canvas. Most of the 24% unclustered mass should stay: it is
+the continuum between dense modes, which is exactly what a model
+must cover. Only the p95-rarity intersection is a plausible eval
+drop.
+
+
+9.5 HDBSCAN atlas after holding out two mice (n=5,925)
+
+Canvas: trajectory-atlas-removed.canvas.tsx
+
+ZM_2245 and ZFM-01937 held out of the embedding (they were flagged
+as kinematic outliers in the behavior atlas: long / delayed /
+idiosyncratic mix). Remaining: 5,925 trials, 30 mice.
+
+HDBSCAN now finds 17 modes (the held-out mice were merging /
+splitting density). Unclustered still ~24%. Mode names shift;
+IDs are NOT comparable to Section 9.4 without a match table
+(there is no official match table; do not recode 9.4 id 5 as
+9.5 id 9 by name without looking at traces).
+
+    id  n     %      mice  med_n  med_|ω|  med_paw  onset  rec        name
+     0  1000  16.88   29    15     3.21     1122     0.16   keep        canonical short snap
+     1   532   8.98   27    15     2.54     1902     0.14   keep        short high-paw
+     2   418   7.05   29    13     3.43     1284     0.14   keep        shortest high-|ω| spike
+     3   418   7.05   28    26     2.11     1632     0.16   keep        slow low-|ω| stretch
+     4   248   4.19   23    17     2.93     2050     0.16   keep        short mid high-paw
+     5   236   3.98   26    20     2.09     1810     0.20   keep        medium low-|ω|
+     6   207   3.49   23    19     3.43     1237     0.24   keep        medium high-|ω|
+     7   189   3.19   22    25     3.01     2386     0.18   keep        medium fast-paw
+     8   163   2.75   23    23     3.22     1478     0.30   keep        medium mid-onset
+     9   149   2.51   27   103     2.15     1718     1.30   reweight    very long delayed wait
+    10   126   2.13   26    27     2.87     1344     0.34   keep        medium late-onset
+    11   121   2.04   21    38     2.77     1796     0.50   keep        delayed medium wait
+    12   118   1.99   24    19     2.58     1063     0.22   keep        medium quiet-paw
+    13   116   1.96   15    19     3.36     3223     0.16   reweight    fast paw pocket
+    14   114   1.92   23    31     2.71     1618     0.40   keep        delayed medium
+    15    84   1.42   25    63     2.55     2128     0.78   reweight    long delayed wait
+    16    74   1.25   21    20     1.80     1483     0.16   keep        quiet medium |ω|
+
+Held-out mouse overlay (canvas): both mice mostly sit inside the
+remaining manifold; they are not a second island. They are heavier
+on long / delayed mass. Conclusion used for training: do not drop
+these mice; do not treat them as a separate generative model;
+reweight long/delayed.
+
+This 5,925 set is also the corpus behind the contrast-split
+clustering (Section 9.6) and the "training decisions from the
+atlas" canvas.
+
+
+9.6 Contrast-split clustering
+
+Canvas: training-from-atlas.canvas.tsx
+Corpus: 5,925 (ZM_2245 and ZFM-01937 held out), split by IBL Gabor
+contrast, then HDBSCAN on the same PCA→UMAP recipe INSIDE each
+contrast.
+
+    Contrast   n      wheel modes kept   paw modes kept   top wheel cluster mass   top paw cluster mass
+    6.25%      1,144  11                 9                26.2%                    32.0%
+    12.5%      1,453   3                13                63.4%                    21.8%
+    25%        1,654   3                 2                90.2%                    91.4%
+    100%       1,674  17                 3                13.7%                    85.2%
+
+At 25% contrast, 90% of wheel trials sit in one short-early cluster.
+At 6.25%, the top cluster is 26% — hard trials are multimodal. Easy-
+medium trials collapse onto a single short-early turn. That is why a
+model trained on the pooled corpus looks "fine" on concat R² and
+fails on the trials that make the task interesting.
+
+Training decisions that followed (and were actually used):
+
+    Resample — yes, but coarse. Inverse-frequency sample by
+        contrast × length × onset family. Do NOT upsample the 17
+        HDBSCAN labels at 100% contrast. Cap at ~4×. The real
+        shortage is long / delayed / hard, not rare cluster IDs.
+    Drop — almost nothing. Drop unclustered ∩ PCA rarity ≥ p95
+        (~0.3–0.7% inside this corpus) was recommended; the hard
+        decoder filter was not applied globally. Do not drop long
+        delayed waits: 22–27 mice visit them.
+    Loss — keep trial-balanced MSE. Add onset and peak-time
+        penalties (onset head was added in jobs 44–527). Optional
+        shape term and existing log1p. Do not train on R². Do not
+        replace MSE with Pearson alone.
+    R² — keep it, stop leading with it. Concat R² is SSE-weighted
+        toward abundant short-early turns. Mean trial R² is
+        pathological on quiet tails. Lead with median trial R²,
+        Pearson, onset error, and the same metrics stratified by
+        contrast and length.
+
+Also from that canvas, as a finding about the corpus (not a model):
+
+    63% of the 5,925 trials are 13–20 bins (≤0.40 s)
+    4.9% are ≥53 bins (289 / 5,925)
+    31% of wheel trials are mistimed relative to a simple onset
+        detector, and those 31% carry 54% of SSE — this is why an
+        onset head was added, and why onset MAE is a first-class
+        metric.
+
+LOMO wheel concat R² vs Pearson (mean pool) quoted on that canvas:
+0.20 vs 0.54. That is a Modelv1 number on the removed corpus, not
+the Clean Control A1 number. Do not mix.
+
+
+9.7 PawStrats video examples
+
+Folder: BehaviorRes/PawStrats
+Manifest: PawStrats/pawstrats_trials.json
+8 stitched slow-motion clips (10× slowdown, left+right cameras
+side by side, ~1664×3472). Purpose: a human can disagree with
+wheel_paws.
+
+    label                                      mouse        trial  wheel_paws
+    left-dominant                              ZFM-01576    65     left
+    left-dominant                              ZFM-01576    850    left
+    right-dominant                             ZM_2241      148    right
+    right-dominant                             ZM_2241      424    right
+    both-strategy mouse, left-only trial       UCLA034      201    left
+    both-strategy mouse, right-only trial      UCLA034       57    right
+    both-strategy mouse, both-paws trial       UCLA034       25    both
+    both-strategy mouse, both-paws trial       UCLA034      380    both
+
+    The both-strategy mouse in the video set is UCLA034 (74% both
+    in ModelData), not CSH_ZAD_026. CSH_ZAD_026 is the largest
+    RightContra count and was used as a mixed diagnostic session
+    when tuning the 0.40 coupled-time ratio, not as a PawStrats
+    clip.
+
+These are illustrations, not a quantified inter-rater study. No
+second human scored the 19,277 labels. Untested: agreement rate
+if a naive viewer is given the contribution rule.
+
+
+9.8 What clustering was NOT used for
+
+    - Not a loss.
+    - Not an input token.
+    - Not a reason to drop a mouse, except the optional two-mouse
+      holdout for the atlas embedding itself. Those mice remain in
+      the decoder corpus.
+    - Not a reason to drop long trials.
+    - HDBSCAN IDs were scored after training (Modelv1clusters
+      cluster slices). They were not trained as 14-way specialists.
+    - k-means c0–c5 were similarly post-hoc, except that c0–c5
+      happen to align with the hill/peak split used in training.
+    - No clustering of NEURAL activity (no spike-population
+      HDBSCAN, no sequence of hidden states clustered, no
+      regime-HMM on rates). Untested.
+    - No clustering of LFP band trajectories.
+    - No attempt to match HDBSCAN modes to still/coupled/decoupled
+      time-share. Qualitative: short snaps are mostly still-then-
+      coupled; long delayed waits are still-heavy. Not a table.
+
+
+================================================================================
+10. DECODER METHODS COMMON TO ALL NEURAL MODELS
+================================================================================
+
+10.1 Target
+
+Primary: paw speed, 20 ms, LP preferred / DLC fallback, 2D hypot
+after Step K, used_paw traces (limitation in §4.4).
+
+Also trained, at various times, as separate heads or separate runs:
+
+    wheel |ω|              (BWM-style baseline on the same bins)
+    onset / RT             (sticky 150 px/s for 40 ms = 2 bins;
+                            or wheel-onset analogue)
+    direction              (trial-level 0/1 left/right, BCE)
+    vx, vy, vz             (Formulation explorations; not the
+                            paper target)
+
+log1p(clip(y, 0)) is an option in Modelv1. Default published
+tables are raw-space R² even when training was in z-space or
+log1p. Always say which.
+
+Onset detector used in scoring (sticky):
+
+    paw speed >= 150 px/s for 40 ms (2 consecutive 20 ms bins)
+    analogously for wheel |ω| with its own threshold in some
+    Modelv1 jobs
+
+This is NOT the regime machine's v_still (~140–320 adaptive).
+Do not mix them. 150 px/s sticky is a simple RT marker for
+scoring. The regime machine is the scientific label.
+
+
+10.2 Features (spikes)
+
+    spike_counts (n_bins, n_units) on the 20 ms grid
+    Formulation A / A1: permutation-invariant set encoder.
+        Each neuron is a token. No neuron index. No CCF required.
+        Population pooling (attention pooling in A1).
+    "Anatomical" variants: may add CCF / area embeddings.
+        Control A1 as cited in Clean tables is the no-CCF set
+        encoder unless the row says "anat."
+    Unit dropout at train time.
+    Optional DualSetSequence when spikes and LFP are both present
+    (LFP / Fuse).
+
+MIN_BINS = 13 at train/eval in decoder scripts.
+
+
+10.3 Loss
+
+    Trial-balanced MSE: each trial contributes equally, not each
+        bin. Long trials do not dominate because they have more
+        bins. (They can still dominate if they are also high-
+        amplitude; z-space training reduces that.)
+    Optional: log1p target, z-score per train fold, onset penalty,
+        peak-time penalty, shape (amplitude-normalized) term.
+    Inverse-frequency sampling by contrast × length × onset
+        (± shape) in Modelv1clusters, cap ~4×.
+    Do not train on R².
+
+
+10.4 Metrics (report all of these; lead with the first)
+
+    concat-bin R²     all held-out bins concatenated. SSE-weighted
+                      toward abundant short-early high-amplitude
+                      turns. Primary.
+    median trial R²   one R² per trial, then median. Robust to
+                      quiet tails. Secondary.
+    mean trial R²     pathological on quiet trials (near-zero
+                      variance → huge negative R²). Do not lead.
+    win rate          fraction of trials with trial R²_A > trial R²_B
+    onset MAE         |predicted_onset − true_onset| in ms, sticky
+                      detector on both traces
+    Pearson           sometimes reported; can be high when R² is
+                      low if shape matches and amplitude does not
+
+n is the number of FOLDS unless stated as trials.
+
+
+10.5 Cross-validation protocols (DO NOT MIX)
+
+    Clean LTO     20 sequential 5% time blocks, within session.
+                  "Can you predict held-out time in the same
+                  recording." n=20.
+    Clean LSO     leave one session out (Clean's session split).
+                  n=35 in the Control A1 table cited below.
+    Clean LMO     leave one mouse out. Full set 32 mice; spike packs
+                  exist for 30 (missing ZM_2241, ZM_2245 in some
+                  Clean tables). n=30 in the Control A1 GRU row.
+
+    Modelv1 LOSO  52 sessions (or 5-fold pilot of 5 sessions).
+    Modelv1 LOMO  32 mice (or 5-fold pilot of 5 mice).
+    Modelv1 random 10% trial holdout   INTERPOLATION. Modelv1.py
+                  +0.367 lives here. Not a transfer result.
+
+    LFPFuse "LTO"  ONE 5% block (lto05 = 25–30% of each session),
+                  n_holdout=265, n_train=4857, n_val=662, 6001 bins.
+                  Not 20-block LTO. (raw n_test=279 before LFP/MIN_BINS)
+    LFPFuse "LSO"  n=54 trials, fold cef05f87, PL033. Not Clean LSO.
+    LFPFuse "LMO"  n=146, that same mouse (3 sessions). Not Clean LMO.
+
+When a table says LTO without a prefix, look at the script.
+ExperimentsClean.py LTO is the 20-block one. lfpfuse.py LTO is
+the single-block screen unless --full is on (full was not the
+390-job run).
+
+
+10.6 Architectures that appear in tables
+
+    Control A1 GRU            permutation-invariant set encoder,
+                              GRU temporal, attention pooling.
+                              Paper architecture for spikes.
+    Control A1 Transformer    same encoder, Transformer temporal.
+    Anatomical Transformer    CCF / area identity allowed.
+    Ridge                     linear baseline, often within-session.
+    Formulation B             (see §11; not paper).
+    Formulation C             hierarchical.
+    Formulation D             graph.
+    Voxel CNN                 3D volumetric.
+    LFP-only GRU / Transformer / anatomical
+    FuseHead                  concat / gate / residual / xattn /
+                              private  (Section 15)
+
+
+================================================================================
+11. SPIKE DECODING: EVERY FORMULATION THAT WAS TRAINED
+================================================================================
+
+Status key:
+    MAIN     in the publishable set (Section 20)
+    PILOT    ran, underpowered or wrong protocol for a claim
+    FAIL     ran, worse or broken; keep as negative
+    CODE     exists in source, not trained as a completed CV
+    SKIP     deliberately not run
+
+Formulation A / A1 (set encoder, paw speed, RightContra)
+    MAIN. ExperimentsClean.py Control A1 is the paper model.
+    Modelv1.py A / A1 is the same idea with a different CV
+    (LOSO/LOMO vs Clean LTO/LSO/LMO; plus a 10% interpolation
+    number that must not be mixed).
+
+Formulation A1 + inverse sampling + length/shape specialists
+    PILOT / supporting. Modelv1clusters jobs 44–527. Causal
+    Transformer. Heads: trace, onset, direction. Subsets:
+    full, length, shape. Seed 0, 1 interpolation fold + 5 LOSO
+    + 5 LOMO for the completed 88-job trace decoder; later jobs
+    add heads. Cluster IDs scored after the fact.
+
+Formulation A1 + onset head / direction head
+    PILOT. Onset head helps early snaps, not delayed waits.
+    Direction overwrites the kinematic target with trial-level
+    0/1 and trains BCE — a different task. Do not quote direction
+    accuracy as paw-speed R².
+
+Formulation B (modelv2-formulation-b)
+    FAIL / not paper. Did not beat A1 as a transfer decoder.
+
+Formulation C (hierarchical)
+    PILOT, 11-fold. Canvas: hierarchical-formulation-c.canvas.tsx.
+    Not a main result.
+
+Formulation D (graph)
+    PILOT, 11-fold. Canvas: graph-formulation-d.canvas.tsx.
+    Graph association also appears in LFPFuse ASSOCIATIONS and
+    was in the 390-job screen (not the winner).
+
+Voxel CNN
+    PILOT. Single-holdout 0.382. Do not quote as transfer.
+
+BrainWideBench
+    PILOT. 2 sessions. Do not quote.
+
+onset_peak loss (no reconstruction head)
+    FAIL as a replacement for MSE reconstruction. Timing-only
+    models are a different paper.
+
+Ridge, within-session
+    BASELINE. LeftIpsi has this and not much else. Useful as
+    "linear ceiling inside a session," not as transfer.
+
+Motor-hemi / area ablations (MOp vs MOs vs all units vs CP)
+    PARTIAL. Admission keeps all units. Some runs restrict
+    features to MOp/MOs. A full area-comparison transfer table
+    is not the main Clean Control A1 table. Do not claim MOp >
+    CP on transfer unless the row exists in scores.csv for that
+    eval. Check the scores row; if it is not in Section 12 it
+    is not a paper claim.
+
+LeftIpsi matched transfer
+    CODE / SKIP. Folder exists. Fair fight vs RightContra was
+    not run.
+
+Both-paw decoder
+    SKIP. No folder.
+
+Regime-masked decoder (coupled bins only)
+    CODE / SKIP as a published table.
+
+Neuron-identity / CCF-required models vs permutation-invariant
+    TESTED as anatomical Transformer vs Control A1 in Clean.
+    Anatomical does not win transfer. That is a result: you do
+    not need to know which neuron is which, for this target, at
+    this R² level.
+
+
+================================================================================
+12. SPIKE DECODING: NUMBERS
+================================================================================
+
+12.1 Control A1 — ExperimentsClean TRACE, paw speed, spikes, RightContra
+     (MAIN)
+
+Concat R², mean ± SEM of folds. Train-mean = peri-stimOn mean paw-speed
+curve from train, scored on holdout. Models must beat it.
+
+    LTO n=20
+        train-mean     +0.170 ± 0.006
+        A1 GRU MSE     +0.205 ± 0.007
+        A1 GRU Huber   +0.210 ± 0.007
+        A1 TF  MSE     +0.199 ± 0.008
+
+    LSO n=35   (only mice with ≥2 sessions; fold id = first 8 of eid)
+        train-mean     +0.116 ± 0.049
+        A1 GRU MSE     +0.158 ± 0.051
+        (SEM ~0.05: the gap vs mean is not tightly resolved)
+
+    LMO n=30/32  (spike packs exist for 30; missing ZM_2241, ZM_2245
+                 in some Clean tables)
+        train-mean     +0.132 ± 0.030
+        A1 GRU MSE     +0.141 ± 0.037
+        A1 TF Huber    +0.159 ± 0.031   (A1 peak on LMO)
+
+Interpretation: in-session, the model beats a peri-stimOn mean curve
+by ~0.03–0.04 R² with tight SEM. Across sessions/mice, point estimates
+sit around 0.14–0.16 with large SEM because sessions differ. This is
+a real but small transfer effect, not a high-fidelity kinematic
+reconstruction.
+
+Median trial R² is higher than concat on some Modelv1 tables because
+concat is SSE-weighted and collapse dominates SSE (see §12.7).
+Clean median-trial figures: evaluation-folds-metrics canvas /
+experiments_clean_metrics.html. Do not invent.
+
+Win-rate vs LFP is in Section 13.
+
+
+12.2 Control A1 Transformer and Anatomical Transformer (Clean)
+
+Same protocol, same corpus. Anatomical Transformer is allowed to
+use CCF / area identity.
+
+Full-CV result (qualitative, from Clean LFP/spike tables):
+anatomical does not systematically beat Control A1 on transfer.
+LTO anatomical Transformer is the one place naive spikes+LFP
+statistically ties spikes (Section 13). Do not upgrade that tie
+to "fusion wins."
+
+
+12.3 Modelv1.py / Modelv1 CV2 — interpolation vs transfer (DO NOT MIX)
+
+    Random 10% trial holdout (Modelv1.py): concat R² +0.367
+        INTERPOLATION. Not a paper lead. Single number, not a CV mean.
+
+    Modelv1 interpolation of 10% of BINS inside every trial, 5 repeats:
+        attn A1 paw concat R²  0.212 ± 0.004   n=5
+        (this is the CV2 interp protocol, different from a 10% trial
+        holdout)
+
+    Extrapolation of the last 10% of the trial FAILS
+        paw attn A1 pooled  −0.027
+        Those bins ARE the movement. Do not report as a positive.
+        Do not time-warp to hide this.
+
+    Modelv1 CV2 attn A1, paw, fold-mean concat R²:
+        LOSO n=52    0.155 ± 0.036   (hold-canvas; alt 0.136 ± 0.037)
+        LOMO n=32    0.154 ± 0.039   (alt 0.134 ± 0.042)
+        Pooled (1−ΣSSE/ΣSST) LOSO 0.157 ± 0.022, LOMO 0.146 ± 0.030.
+
+    Wheel, same A1 model, pooled concat R²: LOSO 0.300, LOMO 0.299
+        (fold-mean LOSO 0.282 ± 0.032, LOMO 0.269 ± 0.043).
+        Wheel is easier. Decode them separately. Do not treat wheel
+        R² as the motor-cortex result.
+
+    Anatomy vs A1, paw LOSO fold-mean n=52:
+        attn+anatomy  0.040
+        attn A1       0.136
+        Putting CCF identity into the encoder is cheating on
+        interpolation and a liability on a new probe.
+
+    Formulation A vs Control A1, fixed 3-way (historical, 5,752-trial
+    era): trial wheel A attn 0.486 vs A1 attn 0.419 (anatomy helps
+    same-session). On a new mouse, A1 mean wheel 0.271 ≈ pop GRU 0.278
+    ≈ stimOn trajectory null 0.270. A1 transfers; anatomy does not.
+
+Early 2026-09 Modelv1 work used 5,752 trials (pre-rebuild). Do not
+mix with 6,225. Quote Clean as the primary spike table because
+LTO/LSO/LMO live in one script with LFP rows. Quote Modelv1 CV2
+LOSO/LOMO (n=52/32) as a second protocol, clearly labeled.
+
+
+12.4 Modelv1clusters — length, shape, contrast, post-hoc atlas
+     (supporting; seed 0; 5 LOSO + 5 LOMO pilot folds)
+
+Recipe quoted on modelv1clusters-v2-explain.canvas.tsx:
+    MSE · inverse sampling · attn A1 GRU
+    fold-mean over 5 LOSO + 5 LOMO
+
+Paw speed concat R²:
+
+    overall LOSO  0.305 ± 0.051     delayed-onset slice  −0.135
+    overall LOMO  0.209 ± 0.047     delayed-onset slice  −0.143
+
+    By length:
+        short ≤400 ms   LOSO 0.482   LOMO 0.251
+        mid             LOSO 0.253   LOMO 0.128
+        long  >640 ms   LOSO −0.057  LOMO −0.281
+
+    By onset:
+        early  <400 ms  LOSO 0.35    LOMO 0.212
+        delayed ≥400 ms LOSO −0.135  LOMO −0.143
+
+    By contrast (NOT a trained specialist; full-corpus model scored
+    on the slice):
+        100%    LOSO 0.392   LOMO 0.258
+        25%     LOSO 0.351   LOMO 0.114
+        12.5%   LOSO 0.277   LOMO 0.161
+        6.25%   LOSO 0.178   LOMO 0.148
+
+    By post-hoc k-means / atlas family (NOT a training axis):
+        short · early (c1)   LOSO 0.577   LOMO 0.617   med LOSO 0.706
+        quiet paw (c2)       LOSO 0.488   LOMO 0.463   med LOSO 0.508
+        medium · early (c0)  LOSO 0.077   LOMO 0.130   med LOSO 0.139
+        long · delayed (c3)  LOSO 0.006   LOMO 0.095   med LOSO −0.318
+
+    (The c0–c3 labels on that canvas are the v2 family names, not
+    the six k-means IDs in §9.2. c1 here ≈ short early snaps;
+    c3 here ≈ long delayed. Do not recode onto §9.2 ids in a
+    table without a join.)
+
+Wheel onset-RT (separate head, BCE, same backbone), MAE in ms:
+
+    overall LOSO  74 ± 14     LOMO 50 ± 7
+    p100 (fraction with MAE that canvas marks as "hit") LOSO 0.861
+        LOMO 0.919
+    delayed slice LOSO 704 ms  LOMO 358 ms   (failure)
+
+    By length LOSO: short 29, mid 66, long 334 ms
+    By onset  LOSO: early 39, delayed 704 ms
+    By contrast LOSO: 100% 34, 25% 59, 12.5% 68, 6.25% 177 ms
+
+Shape specialist vs full model (same canvas family; concat R²):
+specialists trained only on hill or only on peak-return do not
+systematically beat the full model on that shape at LOMO. The
+full model already sees both shapes. Length specialists: short-
+only models look good on short and fail on long, as expected.
+Long-only models do not rescue long trials to short-trial R².
+Exact specialist bars: modelv1clusters-v2-full-analysis.canvas.tsx
+and modelv1clusters-v2-plots.canvas.tsx.
+
+Interpretation, allowed: the model is a stereotyped timing
+template for short, early, high-contrast reaches. It is not a
+general kinematic replica. Long / delayed / 6.25% / peak-return
+hills are where amplitude and shape both fail.
+
+These 5+5 folds are a PILOT relative to Clean n=20/35/30. They
+are the right place to talk about slices. They are the wrong
+place to replace the Clean headline numbers.
+
+
+12.5 Other spike-only numbers that must not be headlines
+
+MLtestcontra — six architectures, fixed 3-way, corpus 5,752
+(historical). CNN/CNN-GRU fit trial/session; LSTM ~mean; mouse
+holdout ~0. Supplement history. Single folds.
+
+Baselinev1 — Formulation A vs linear / region / pop GRU / oracles.
+A attn wins trial wheel 0.486; session oracles (B9/B10/BWM) are
+not transfer (session wheel B10 0.690). Rate-only linear ~null.
+One comparison panel in supplement. Not CV.
+
+Formulation B voxels (3-D CNN / layer tiles). Session voxel
+Jaccard 0.008–0.014 (occupancy almost disjoint). One session paw
+aniso CNN 0.382 vs A attn 0.259 — single holdout. Mouse: no gain.
+Voxel identity does not survive a new probe. Not re-run on full
+LOSO/LOMO.
+
+Formulation C hierarchical adapters, 11-fold pilot, λ=0 required
+baseline. Interp 0.347 vs GRU 0.246 (n=1). LOSO mean 0.148, LOMO
+0.138. One LOMO −0.029. LOSO grid secretly includes a n=2
+single-session fold. Adapters help interpolation, not a new mouse.
+
+Formulation D unit graph, 11-fold pilot. Interp 0.297 vs GRU
+0.246. LOSO mean 0.093, LOMO 0.080 (one fold −0.242, session
+03063955). Does not beat A1 on transfer. Functional-window graph
+untested.
+
+BrainWideBench: 2 sessions, 8 epochs. AR baseline wheel 0.711 /
+paw 0.527; neural models ~0 on paw; choice bal_acc 0.5. Omit.
+
+LeftIpsi: within-session nested Ridge (W=10), 49/52 sessions,
+median concat wheel 0.250 / paw 0.180. NOT transfer, NOT
+comparable to RightContra LOSO.
+
+Clean hierarchical/GNN/CNN heads beat A1 on LTO and do not on
+LSO/LMO (same ExperimentsClean run family as Control A1).
+
+onset_peak loss DESTROYS concat R² (negative) and explodes
+delayed MAE. Inverse sampling modest paw LOSO bump 0.291→0.305
+(n=5) and HURTS wheel. Huber-on-movement in Clean is a small LTO
+bump (0.205→0.210). Paper loss remains trial-balanced MSE.
+
+Single-fold numbers that are not CV means (do not quote as such):
+    lto05 0.214
+    CSHL049 0.305
+    03063955 −0.242
+    Modelv1.py trial_holdout 0.367
+    voxel CNN 0.382
+    LFPFuse private 0.292
+
+Within-session ridge on LeftIpsi exists as a baseline. It does
+not establish ipsilateral transfer.
+
+
+12.6 Modelv1 failure-mode numbers (MAIN for the "template" claim)
+
+    Length Spearman of trial quality vs n_bins: −0.51 to −0.58.
+    Short 8–17 bins: median trial R² 0.54–0.57, tracked ~64%.
+    ≥48 bins: median trial R² −0.32 to −0.46, tracked ~1%.
+
+    Collapsed trials: 16.5–21.6% of trials but 51–64% of SSE.
+    Improving collapse moves the CV table; polishing already-tracked
+    trials will not.
+
+    Onset (n_true paw = 6,163 of 6,225), LOSO A1:
+        MAE 105.8 ms, on-time (±40 ms) 43.5%.
+        True starts 0–150 ms: on-time 65–76%.
+        True starts >400 ms: on-time 6–10%, MAE ~580–635 ms.
+    Onset R² is negative (−0.12 to −0.16): the model emits a
+    stereotyped ~160 ms RT, not the true wait.
+
+    HDBSCAN, paw, LOSO A1: short·early concat R² +0.56 to +0.61
+    (pct R²>0.4 = 82–83%); long·delayed −0.355 (onset MAE 449 ms).
+
+    Concat R² on the full trial is much lower than median trial R²
+    (paw interp/LOSO/LOMO concat 0.076 / 0.051 / 0.035 vs median
+    0.295 / 0.282 / 0.261 on ONE Modelv1 dump — those concat numbers
+    are a different dump than CV2 0.15 fold-means; they illustrate
+    the concat-vs-median gap, not a replacement headline).
+    The gap exists because concat is SSE-weighted and collapse
+    dominates SSE.
+
+    ~63.5% of decoder trials are two short k-means clusters
+    (short 39.5%, short·high |ω| 24%). Median length 16–17 bins.
+
+    Signed paw velocity does not transfer (negative result).
+    Rate-only linear baselines stay near the mean null
+    (historical B1–B3).
+
+12.7 What the traces look like (qualitative, confirmed on websites)
+
+On short early snaps: predicted speed rises near true onset, peak
+often underestimated, shape of the hill is right-ish.
+On long delayed waits: predicted rise is too early (template
+fires on the prior), or too small, or both. R² near 0 or negative.
+On fast-paw NYU-48 trials: amplitude miss, shape sometimes OK
+(trial R² can be +0.72 with peak  true vs pred 891 on an example
+cited in a clusters canvas — example, not a statistic).
+
+Heatmaps of true vs predicted, trials sorted by RT, are the
+punch figure (Section 16).
+
+
+
+
+================================================================================
+13. LFP INGEST, QC, AND LFP-ONLY / NAIVE-FUSION MODELS
+================================================================================
+
+13.1 Why LFP at all
+
+The same electrodes already have an LFP stream. High-γ is often treated
+as a spike proxy (Ray & Maunsell). Sorted spikes drop subthreshold /
+synaptic / poorly isolated events. Question: does band power add
+movement information the sorter dropped, and does it transfer?
+
+13.2 Voltage pipeline
+
+Script: build_lfp_features.py
+Source: SpikeGLX LFP (~2500 Hz) from OpenAlyx S3, NOT 30 kHz AP.
+
+    Anti-alias 120 Hz
+    resample 250 Hz
+    0.1 Hz high-pass
+    lab line notch (EU 50+100 Hz, US 60 Hz; 120 Hz harmonic skipped
+        at 250 Hz Nyquist)
+    median CAR  (or adjacent bipolar 5–45 µm as an inspect option)
+    4th-order Butterworth bandpass
+    Hilbert envelope squared
+    mean into the same 20 ms bins as spikes
+
+Bands (Hz):
+
+    δ        0.5–4
+    θ        4–8
+    α        8–13
+    β        13–30
+    low-γ    30–55
+    high-γ   65–100
+    55–65 Hz unused so mains cannot leak into gamma.
+
+Feature: log10(power + 1) of CAR, 20 ms bin mean. Per-fold z-score of
+the 6 bands on train (pooled scaler, not per-session — per-session
+scaler is UNTESTED).
+
+13.3 LFP corpus attach
+
+    Path: BehaviorRes/ModelDataRightContraLFP/
+    Manifest built_at 2026-11-05T03:13:28Z
+    52 sessions, 32 mice, 7,191 trials
+    indexed by eid + trial_index (matches ModelDataRightContra)
+    combined-report corpus: 52/52 done, 7,191 trials
+    EDA (motor channels): 51 sessions, 7,189 trials, 6,821 onset trials
+        (paw speed ≥150 px/s for 2 bins)
+    Training keeps trials with 3-D LFP. Decoder MIN_BINS=13 still
+    applies. Cite the scores row, not 7,191.
+
+    attach_lfp keeps motor channels + unit-mapped electrodes; token
+    xyz is mean of mapped units. n_ok / n_miss are logged at run
+    time, not stored in scores.csv.
+
+    Extra pipeline details vs the short list in 13.2:
+        filtfilt SOS; plotted QC gain is |H(f)|² dB
+        scale to µV after notch
+        CAR = median across good channels (nanstd > 1e-9)
+        bipolar inspect = same-column neighbors 5–45 µm
+        models use CAR s20 (20 ms bin mean, SMOOTH_SHORT_S=0.02)
+        s100 (σ=100 ms then bin) exists in QC, not in models
+        pad 4 s around trials; stream in 80 s batches
+        log10(clip(power,0)+1)
+
+13.4 QC inspect set (NOT the full 52)
+
+Four sessions, canvases lfp-rightcontra-qc.canvas.tsx and
+experiments_clean_lfp_report.html / lfp_combined_report.json:
+
+    eid8      mouse       lab              line   n_trials  n_ch
+    03063955  SWC_038     mrsicflogellab   50     83        768
+    113c5b6c  ZFM-01937   mainenlab        50     69        384
+    0f77ca5d  NR_0027     steinmetzlab     60     316       768
+    2e6e179c  CSHL060     churchlandlab    60     142       768
+
+QC payload: 9 traces, 9 PSDs, 32 spectrograms, 72 epoch-power cells
+(6 bands × 3 epochs × 2 refs × 2 smooths), 24 spatial, 24 assoc,
+4 example trials:
+    SWC_038 t594 MOp5 3180 µm 205 bins
+    ZFM-01937 t260 MOp2/3 3380 µm 105 bins
+    NR_0027 t1012 MOs6a 3300 µm 373 bins
+    CSHL060 t91 MOs2/3 3120 µm 96 bins
+
+Gap 55–65 Hz is not a designed stop band; high-γ starts at 65 Hz.
+
+CAR vs bipolar association, inspect n=610 bins, high-γ / β vs paw r:
+
+    ref  smooth  high_γ–paw r  β–paw r
+    car  s20     −0.133        −0.370
+    car  s100    −0.144        −0.383
+    bip  s20     −0.275        −0.333
+    bip  s100    −0.269        −0.330
+
+CAR s20 band–paw r (n=610): δ −0.076, θ −0.215, α −0.358, β −0.370,
+low-γ −0.248, high-γ −0.133. Shuffle |r| 95% ~0.06–0.10.
+Session-swap r is NOT a clean null (β swap +0.203).
+
+Pipeline is paper-grade. QC is 4 sessions. Models use the 52-session
+attach. Do not write "we QC'd every session."
+
+13.4b Corpus EDA (51 sessions, motor channels, within-session z then
+      median) — NOT a decoder result
+
+Band order δ, θ, α, β, low-γ, high-γ.
+
+    median share (linear µV²)  0.546 / 0.168 / 0.072 / 0.099 / 0.066 / 0.028
+    share pre                  0.568 / 0.170 / 0.077 / 0.102 / 0.052 / 0.021
+    share post                 0.553 / 0.152 / 0.065 / 0.096 / 0.073 / 0.033
+    median log10               3.172 / 2.603 / 2.271 / 2.417 / 2.350 / 2.002
+    Δ post−pre log            −0.042 / −0.043 / −0.042 / +0.012 / +0.131 / +0.144
+    median r_paw              −0.021 / −0.054 / −0.043 / −0.021 / +0.190 / +0.240
+    n sessions up after onset     19 / 17 / 20 / 29 / 46 / 47
+    n down                        32 / 34 / 31 / 22 /  5 /  4
+
+High-γ / low-γ rise after onset and correlate with paw; δ/θ/α fall.
+That is EDA, not decoding.
+
+13.5 Naive fusion in ExperimentsClean (NOT LFPFuse)
+
+LFP extras are TRACE / MSE only (no mean, AR, Huber, onset, direction).
+
+    feat_dim = 7 per unit (rate + that electrode's 6 bands) for spike_lfp
+    lfp-only feat_dim = 6
+    one encoder, AttnPool, DualSetSequence
+    This is NOT a mixer. It is concatenation at the token.
+
+Architectures that CAN take LFP (LFP_MODELS):
+    attn_a1_gru, attn_a1_transformer, attn_anat_transformer
+    hierarchical, gnn_inner, gnn_outer  (coded; NOT in full-CV JSON)
+    electrode (ChannelEncoder: spike_mlp 2→d + lfp_mlp 6→d, one token
+        per motor channel). Ran in the 27-job prelim. Dropped by
+        analyze_lfp_vs_spikes.parse_job_dir. NOT in the full-CV table.
+
+AttnPool: Modelv1.AttnPool(D_MODEL=64). Tokens = units (spikes /
+spike_lfp) or motor channels (lfp). Bands are feature dims, not tokens.
+
+Scaler: train-pooled 6-band z-score. lfp_idx drops trials without LFP.
+
+13.6 ExperimentsClean full CV — spikes vs LFP vs naive fused
+     Concat R², mean ± SEM, LFP-tested packs (MAIN if LFP is in the paper)
+     Status: full CV, expected folds LTO 20 / LSO 35 / LMO 32.
+     LMO spikes n=30, LFP/fused n=32 (spike packs missing ZM_2241,
+     ZM_2245). missing_lmo: [] for LFP rows.
+     Snapshot experiments_clean_metrics_lfp.html 2026-11-11.
+
+    LTO n=20
+      GRU    spikes 0.2054 ± 0.0067   LFP 0.1807 ± 0.0064   fused 0.1833 ± 0.0079
+             Δ LFP −0.0247  Δ fused −0.0221
+      A1 TF  0.1985 ± 0.0076          0.1778 ± 0.0060        0.1785 ± 0.0068
+      Anat   0.1963 ± 0.0077          0.1945 ± 0.0078        0.1967 ± 0.0067
+             (only cell that is a three-way statistical tie; Δ fused +0.0004)
+
+    LSO n=35
+      GRU    0.1578 ± 0.0511          0.1111 ± 0.0305        0.0639 ± 0.0535
+             naive fusion COLLAPSES vs spikes; Δ fused −0.0939
+      A1 TF  0.1346 ± 0.0570          0.1191 ± 0.0324        0.0839 ± 0.0458
+      Anat   0.1192 ± 0.0274          0.0779 ± 0.0515        0.0910 ± 0.0339
+
+    LMO (spikes n=30, LFP/fused n=32 — say so)
+      GRU    0.1405 ± 0.0365          0.0837 ± 0.0360        0.1063 ± 0.0253
+      A1 TF  0.1341 ± 0.0384          0.1176 ± 0.0263        0.1045 ± 0.0257
+      Anat   0.0999 ± 0.0308          0.0768 ± 0.0229        0.0853 ± 0.0327
+
+Onset |err| (fold mean of median |err|, seconds). Sticky |paw| ≥150 px/s
+for 2 bins. Median |err| is almost always one 20 ms tick.
+
+    LTO GRU    spikes 0.053/0.06   LFP 0.059/0.06   fused 0.059/0.06
+    LTO A1 TF  0.044/0.04          0.047/0.04        0.045/0.04
+    LTO Anat   0.044/0.04          0.045/0.04        0.041/0.04
+    LSO GRU    0.061/0.04          0.067/0.06        0.071/0.04
+    LSO A1 TF  0.055/0.04          0.063/0.04        0.061/0.04
+    LSO Anat   0.059/0.04          0.064/0.06        0.059/0.04
+    LMO GRU    0.066/0.04          0.072/0.06        0.064/0.04
+    LMO A1 TF  0.056/0.04          0.056/0.04        0.058/0.04
+    LMO Anat   0.063/0.04          0.062/0.04        0.058/0.04
+
+Trial win rates (strict argmax of trial R², matched eid×trial_index).
+n_matched_trials=42,324, n_complete_packs=255.
+
+    eval model   n_folds n_trials  spikes% (SEM)  LFP     fused
+    LTO  GRU     20      5239      42.5 (1.3)     30.7    26.6
+    LTO  A1 TF   20      5239      42.2 (0.9)     28.7    28.7
+    LTO  Anat    20      5239      34.9 (1.3)     31.6    33.0
+    LSO  GRU     35      3687      47.4 (2.6)     28.7    23.6
+    LSO  A1 TF   35      3687      43.8 (2.8)     28.7    27.3
+    LSO  Anat    35      3687      39.2 (2.5)     30.7    29.7
+    LMO  GRU     30      5182      43.9 (2.4)     30.7    25.2
+    LMO  A1 TF   30      5182      41.7 (2.7)     31.2    26.7
+    LMO  Anat    30      5182      38.1 (3.0)     30.0    31.1
+
+LFP still wins ~30% of trials even when concat says spikes. Fusion
+unique-win 23–33% but concat R² is below spikes except LTO anat.
+LSO GRU fusion_gain = −20.12 ± 13.21 (large, noisy).
+
+lto_sessions_anat (mean trial R², n≥8, 49 sessions):
+    LFP best 18, fused best 8, spikes best 23.
+
+Largest LFP-better (d = mean_lfp − mean_spikes):
+    KS046 aa3432cd +0.0686 (n=118, win_lfp 52.5%)
+    DY_014 bd456d8f +0.0648 (n=97)
+    SWC_043 88d24c31 +0.0593
+    ZM_2241 ff4187b5 +0.0572 (n=355)
+    NYU-30 77e6dc6a +0.0569
+Worst LFP vs spikes:
+    SWC_061 360eac0c d=−0.4316 (spikes −0.054, LFP −0.486, n=40)
+    UCLA033 5455a21c −0.267
+    NYU-21 8c33abef −0.241
+    CSHL058 fb70ebf7 spikes 0.510 vs LFP 0.345 (n=116)
+
+Duration slices (anat, win rates; mean trial R² is NOT the fold
+metric on long slices — collapse). Edges: 8–17 / 18–27 / 28–47 / 48+.
+
+    LTO 8–17  n=2409  win 33.3 / 32.0 / 34.4  best spike_lfp
+    LTO 18–27 n=1718  35.1 / 32.1 / 32.2      best lfp (mean R² collapse)
+    LTO 28–47 n=773   38.7 / 29.2 / 31.7
+    LTO 48+   n=339   37.8 / 31.6 / 30.1
+    LSO 8–17  n=1798  41.5 / 31.3 / 26.9      spikes
+    LMO 8–17  n=2446  40.2 / 32.5 / 26.5      spikes
+    LMO 28–47 n=706   30.5 / 37.7 / 31.9      LFP plurality
+        (only duration plurality for LFP on a held-out mouse)
+
+Cluster slices (anat, atlas names):
+    LTO short·early n=1386: mean R² 0.450 / 0.448 / 0.441;
+        wins 31.5 / 32.1 / 36.1. Easy in-session snaps do not need LFP.
+    LSO short·early n=1072: LFP 0.408 vs spikes 0.389 vs fused 0.334;
+        wins 41.0 / 31.1 / 27.6. Mean LFP slightly higher; spikes
+        still plurality.
+    LSO short·early·quiet paw n=416: LFP 0.260 vs spikes 0.230 vs
+        fused 0.013.
+    LTO short·quiet paw n=94: mean R² ~−360 (do not interpret means).
+    LTO onset-err <0.08 s n=3495 wins 36.2 / 31.3 / 32.0;
+        0.08–0.20 s n=1169  32.1 / 33.5 / 34.0;
+        ≥0.20 s n=545  33.8 / 28.4 / 37.4.
+
+Paper claim: LFP is not empty. It is not a replacement for spikes,
+and naively concatenating it onto spike features is not a
+mixture-of-experts. On transfer, fusion is actively harmful for GRUs.
+
+13.7 Prelim 27-job canvas (SUPERSEDED by full CV)
+
+Canvas lfp-prelim-scores.canvas.tsx. Slurm array 1087082, jobs 000–026,
+7 Nov 2026. 27/27 done, no error.txt. Single fold: LTO lto05 n=265
+(spikes 261), LSO cef05f87 n=54, LMO PL033 n=146. INCLUDES electrode.
+LTO mean-curve baseline concat 0.159; AR persist 0.690 omitted from
+chart. Do NOT quote as full CV.
+
+    LTO GRU    spikes 0.2145  LFP 0.1690  spike_lfp 0.1621  electrode 0.1496
+    LTO A1 TF  0.2230         0.1733      0.1683            0.1982
+    LTO Anat   0.2438         0.1951      0.2243            0.1888
+    LSO GRU    0.1939         0.0485      0.0795            0.1049
+    LSO A1 TF  0.1664        −0.0189      0.0426            0.0341
+    LSO Anat  −0.0178         0.1258      0.1406            0.0896
+        LSO anat spikes below mean is a SINGLE-FOLD outlier, not
+        "LFP generalizes."
+    LMO GRU    0.0887        −0.1555     −0.0733            0.0089
+    LMO A1 TF  0.0428        −0.0324     −0.0812           −0.1518
+    LMO Anat   0.0587         0.0194      0.0113           −0.1110
+
+LFP never beats spikes on this LTO fold.
+
+
+================================================================================
+14. SPIKE VS LFP ATTENTION PROBE (ONE SESSION, 96 TRIALS)
+================================================================================
+
+Script: analyze_lfp_vs_spikes.py
+JSON: lfp_vs_spikes_analysis.json → attn
+Canvas: lfp-vs-spikes-attention.canvas.tsx
+
+This entire section is a PROBE.
+    eval / fold: LSO 81a78eac, model a1tf
+    n=96 trials (MAX_ATTN_TRIALS=96, seed 0)
+    tokens: spikes/fused 143 units; LFP 356 channels
+    scaler: z-score fit on 6 OTHER LFP sessions, not the LSO train fold
+    scaler_note: "stand-in. Band ranking and attention geometry are
+        the target, not a reprint of fold concat R²."
+    encoder |W| folds: LTO lto04, LSO 81a78eac, LMO CSH_ZAD_026
+        (n=3 each; weights.missing=[])
+
+Do not write "the network attends to beta" as a CV result.
+
+14.1 Encoder |W| share of first linear layer (mean of 3 probe folds)
+
+LFP-only (6 cols sum to 1). No band > 19%.
+
+    model   δ      θ      α      β      low-γ  high-γ
+    GRU     0.160  0.150  0.171  0.181  0.166  0.172
+    A1 TF   0.172  0.167  0.179  0.150  0.163  0.170
+    Anat    0.173  0.175  0.152  0.136  0.182  0.182
+
+Fused (spike + 6 bands):
+
+    model   spike  δ      θ      α      β      low-γ  high-γ
+    GRU     0.183  0.114  0.137  0.140  0.134  0.150  0.142
+    A1 TF   0.172  0.152  0.121  0.128  0.129  0.143  0.156
+    Anat    0.226  0.141  0.140  0.118  0.118  0.117  0.140
+
+Anat is the most spike-weighted and the only naive-concat model
+that tied spikes on full LTO.
+
+14.2 Attended-minus-uniform band lift
+     A1 TF, ONE LSO session 81a78eac, 96 trials.
+
+Tokens = channels (LFP) or units (fused), NOT bands.
+At each bin:
+    attended = Σ_n α_n x_n
+    uniform  = mean_n x_n
+    lift     = attended − uniform
+    then mean over time and trials.
+Features are z-scored log10 band powers (or log1p spikes).
+
+    input   peak α  entropy  n_tokens  spike lift  β lift   high-γ lift
+    spikes  0.0408  0.850    143       —           —        —
+    LFP     0.0083  0.985    356       —           +0.170   +0.017
+    fused   0.0670  0.930    143       +0.223      −0.089   −0.290
+
+LFP-only band lift: δ +0.139, θ +0.083, α +0.124, β +0.170,
+low-γ −0.062, high-γ +0.017. Pool is nearly uniform.
+
+Fused band lift: δ +0.093, θ +0.114, α +0.123, β −0.089,
+low-γ −0.066, high-γ −0.290. Network uses high-γ in |W| but
+does not pool high-γ-heavy units.
+
+Pre vs post onset (LFP-only):
+    pre  δ 0.139  θ 0.104  α 0.133  β 0.190  low-γ −0.072  high-γ 0.014
+    post δ 0.126  θ 0.043  α 0.103  β 0.130  low-γ −0.046  high-γ 0.020
+θ lift falls after onset; β stays top.
+
+14.3 Occlusion on the same 96-trial probe (NOT fold R²)
+
+LFP-only base concat R² 0.1822:
+    zero δ      0.2019  Δ −0.020  (zeroing HELPS)
+    zero θ      0.1762  Δ +0.006
+    zero α      0.1861  Δ −0.004
+    zero β      0.1898  Δ −0.008
+    zero low-γ  0.1794  Δ +0.003
+    zero high-γ 0.2053  Δ −0.023  (zeroing high-γ RAISES R²)
+
+Fused base concat R² 0.2302:
+    zero spike     0.2252  Δ +0.005
+    zero ALL 6 LFP 0.1689  Δ +0.061
+    zero δ         0.2124  Δ +0.018
+    zero θ         0.2348  Δ −0.005
+    zero α         0.2297  Δ +0.000
+    zero β         0.2277  Δ +0.002
+    zero low-γ     0.2561  Δ −0.026
+    zero high-γ    0.2414  Δ −0.011
+
+The only occlusion number worth a main-text sentence: fusion uses
+LFP on this session (0.230 → 0.169). Single-band signs are unstable.
+Rank bands with |W|, not occlusion.
+
+14.4 Temporal attention half-life
+     causal self-attention after pooling, same 96 trials
+     half-life = lag where cumulative lag-mass ≥ 50%. MAX_LAG=30 bins.
+
+    input   lag-0 mass  row entropy  half-life
+    spikes  0.197       0.672        4 bins = 80 ms
+    LFP     0.187       0.649        6 bins = 120 ms
+    fused   0.188       0.643        5 bins = 100 ms
+
+
+================================================================================
+15. LFPFuse — 390-JOB SINGLE-FOLD ARCHITECTURE SCREEN
+================================================================================
+
+Script: lfpfuse.py
+Scores: LFPFuse/paw_speed/scores.csv
+n_rows=390 = 130 models × 3 evals. n_null concat=0. n_neg concat=161.
+All rows have fold scores. NEVER glob model.pt. NEVER JOBS.iterdir().
+
+This is NOT full CV. --single-fold:
+
+    eval  fold_id    n_train  n_val  n_holdout  n_bins  note
+    LTO   lto05      4857     662    265        6001    block 5: 25–30% of each session
+    LSO   cef05f87   5042     688     54        1327    left-out session of PL033
+    LMO   PL033      4961     677    146        3565    left-out mouse PL033 (3 sessions)
+
+Do not treat LSO/LMO here as Clean LSO/LMO.
+
+15.1 Grid that was actually launched
+
+    ASSOCIATIONS = hard, soft, graph
+    FUSIONS      = concat, gate, residual, xattn, private
+    POS_MODES    = atlas, none, probe, depth, local
+    ENCODERS     = instant, history, bandconv
+    TEMPORALS    = transformer, gru, kalman, recurrent, cde
+    SOFT_NORMS   = norm, unnorm
+    INPUT_MODES  = spikes, lfp, lfp_nogamma, spike_lfp, spike_lfp_nogamma
+    GRIDS        = default, pilot, core, arch, full
+                   (full adds hp_oat; NOT launched)
+
+Family split: core 225 rows (15 stems × 5 inputs × 3 evals);
+extra 165 rows (11 stems × 5 inputs × 3 evals).
+Core = atlas + instant + transformer + soft_norm=norm.
+
+lfp_nogamma / spike_lfp_nogamma zero high-γ at forward time
+(HIGH_GAMMA_IDX=5). Not a trained specialist.
+
+LFP-only hard vs soft concat are identical (assoc unused when spikes
+are zeroed). Example LTO lfp concat both 0.190074.
+
+15.2 Association (how a spike unit meets an LFP channel)
+
+    hard   = unit ↔ its electrode
+    soft   = Gaussian kNN, K_NE=8, σ=50 µm; soft_norm=norm
+             row-normalizes weights; unnorm does not
+    graph  = bipartite messages, K_EE=6, GRAPH_LAYERS=2
+
+15.3 FuseHead (as implemented in lfpfuse.py ~1092–1160)
+
+s = spike latent at electrodes, l = LFP latent, d = d_model.
+aux = cat(extra, pos) where extra = [unit_count, scatter_mass]
+and pos depends on POS_DIM (none 0, atlas 3, probe 2, depth 2, local 3).
+
+    concat     h = MLP([s; l; aux])
+    gate       g = σ(Linear([l; aux]))     LFP-driven gate on spikes
+               h = g ⊙ proj_s([s; aux]) + proj_l([l; aux])
+    residual   h = proj_s([s; aux]) + MLP([s; l; aux])
+    private    z_c = MLP([s; l; aux])
+               z_s = MLP([s; aux])
+               z_l = MLP([l; aux])
+               h = Linear([z_c; z_s; z_l])
+               aux losses (masked MSE, λ=0.1 each):
+                   spike: dec_s([z_c; z_s]) → s.detach()
+                   lfp:   dec_l([z_c; z_l]) → l.detach()
+                   cross: cross_l(z_s) → z_c.detach()
+                          + cross_s(z_l) → z_c.detach()
+    xattn      CrossSiteAttention then FuseHead(kind="concat")
+               (the unused else-branch mix MLP is not what ran)
+
+Pool after fuse: default LatentQueryPool n_queries=4 (K_QUERIES);
+alternatives mean / AttnPool are hp_oat only.
+
+Concat/gate/residual bake s and l into one vector and are trained
+only with fused paw-speed MSE, so the optimizer is free to mix.
+Private is the inductive bias that helped in-session.
+
+Training defaults actually used:
+    loss          Modelv1.trial_balanced_mse
+    aux λ         0.1 (private only)
+    unit drop     0.15 train, 0 eval
+    d_model       64
+    n_queries     4
+    K_NE          8
+    K_EE          6
+    σ             50 µm
+    dropout       0.1
+    n_layers      1
+    lr            1e-3
+    batch         16; graph 8
+    grad clip     1.0
+    objective     trace / mse
+
+hp_oat would sweep d∈{32,128}, q∈{2,8}, L∈{2,3}, drop∈{0,0.2},
+pool∈{mean,attn}, udrop∈{0,0.3}, lr∈{3e-4,3e-3}, σ∈{25,100},
+k_ne∈{4,16}. NOT run. scores.csv has no d32/d128/q2/σ25 tags.
+
+15.4 15-core mean concat R² (n=15 per cell)
+
+    eval  spikes    lfp       lfp_nogamma  spike_lfp  spike_lfp_nogamma
+    LTO   0.213163  0.180495  0.181251     0.225622   0.215396
+          sem 0.0048, range 0.167–0.239
+    LSO   0.052019 −0.140521 −0.090127    −0.150186   0.021424
+          sem 0.018, range −0.129–0.131
+    LMO   0.090538 −0.048249 −0.055506     0.001577  −0.052674
+
+Onset MAE (core mean, seconds):
+    LTO spikes 0.1098 vs fused 0.0986
+    LSO 0.0732 vs 0.0980 (fusion WORSE)
+    LMO 0.0836 vs 0.0763
+
+High-γ on vs off (core means):
+    LTO spike_lfp − nogamma  +0.010226   (γ helps fusion)
+    LSO spike_lfp − nogamma  −0.171610   (γ DESTROYS fusion)
+    LMO spike_lfp − nogamma  +0.054251
+    LTO lfp − lfp_nogamma    −0.000757
+    LSO lfp − lfp_nogamma    −0.050394
+    LMO lfp − lfp_nogamma    +0.007257
+
+fuse>spikes (core, spike_lfp vs spikes concat):
+    LTO 10/15. LSO 1/15 (graph residual −0.1285 → 0.0806).
+    LMO 2/15 (graph private 0.0748 → 0.1018; graph concat 0.0597 → 0.0628).
+    0 cores beat spikes on both LSO and LMO. 3/30 LSO+LMO.
+
+LTO fuse−spikes ranking (spike_lfp vs spikes):
+
+    assoc fuse      spikes    fused     Δ
+    soft  xattn     0.1665    0.2325   +0.066
+    hard  residual  0.1796    0.2398   +0.060
+    hard  private   0.2394    0.2915   +0.052   <-- LTO winner
+    soft  gate      0.2023    0.2421   +0.040
+    soft  private   0.2233    0.2600   +0.037
+    graph residual  0.2107    0.2461   +0.035
+    hard  concat    0.2171    0.2444   +0.027
+    soft  residual  0.2238    0.2502   +0.026
+    soft  concat    0.2165    0.2258   +0.009
+    graph gate      0.2231    0.2235   +0.000
+    hard  xattn     0.2265    0.2257   −0.001
+    hard  gate      0.2151    0.2075   −0.008
+    graph xattn     0.2210    0.1721   −0.049
+    graph concat    0.2199    0.1708   −0.049
+    graph private   0.2126    0.1522   −0.060
+
+LSO hard xattn fused −0.4249 vs spikes 0.0756 (Δ −0.500). Worst core
+LSO fused. Graph residual won one LSO cell and lost LMO (fused −0.107).
+Do not say graph "almost won." Gate/xattn did not win LTO.
+
+15.5 Winner on that LTO block: hard association + private fusion
+     jobs 020–024, n=265 trials, 6001 bins, fold_id lto05
+
+    LTO
+    input              concat R²  pearson  med R²   mean R²   onset MAE/med  concat MAE  RMSE
+    spikes             0.239432   0.496    0.2987    0.0372    0.1119/0.04    333.25      585.02
+    lfp                0.195617   0.453    0.2493   −0.0116    0.0983/0.04    338.07      601.64
+    lfp_nogamma        0.187493   0.435    0.2619   −0.2067    0.1155/0.04    359.60      604.67
+    spike_lfp          0.291525   0.547    0.3757    0.1978    0.0775/0.04    302.98      564.63
+    spike_lfp_nogamma  0.243745   0.511    0.3206    0.1859    0.0715/0.04    307.43      583.36
+
+    LSO n=54, 1327 bins
+    spikes             0.042525            0.1749   −0.0328    0.0678
+    lfp               −0.092802           −0.1609   −0.2707    0.0867
+    lfp_nogamma       −0.158992           −0.2411   −0.3441    0.0740
+    spike_lfp         −0.010365           −0.0004   −0.0636    0.0715
+    spike_lfp_nogamma  0.050459            0.1476   −0.0463    0.0793
+
+    LMO n=146, 3565 bins
+    spikes             0.073399            0.1269   −0.0505    0.0790
+    lfp               −0.114783           −0.1019   −0.4091    0.0761
+    lfp_nogamma        0.030951            0.0383   −0.0562    0.0712
+    spike_lfp          0.036410            0.0123   −0.1995    0.0778
+    spike_lfp_nogamma −0.135277           −0.1121   −0.6381    0.0753
+
+Hard-private trial winners (strict highest trial R² among 3):
+    LTO n=265  spikes 30.9%  LFP 24.9%  fused 44.2% (117/265 plurality)
+               fused>spikes 152/265 (57%); LFP R²<0 on 72/265
+    LSO n=54   spikes 64.8%  LFP  5.6%  fused 29.6%; fused>spikes 18/54
+    LMO n=146  spikes 50.0%  LFP 23.3%  fused 26.7%; fused>spikes 54/146
+
+Traces JS win groups (LTO; fused>spikes / LFP>spikes / spikes strictly
+above ALL FOUR other inputs): fuse 152, lfp 128, spk-wins-all 53.
+On those 53, fused concat 0.0221 vs spikes 0.3316 — fusion contaminates
+when spikes were enough.
+
+Win-group concat (LTO all):
+    win   n    spikes   LFP      fused
+    fuse  152  0.2189   0.2768   0.4211
+    lfp   128  0.1624   0.3349   0.3467
+    spk    53  0.3316  −0.0731   0.0221
+
+Duration (LTO hard-private; short ≤17 bins ≤340 ms, medium 18–27,
+long ≥28 ≥560 ms):
+    all    n=265  spikes 0.2394  LFP 0.1956  fused 0.2915  fused onset 0.0775
+    short  n=132  0.3137         0.3213      0.3944                0.0300
+    medium n=85   0.2573         0.2335      0.2795                0.0583
+    long   n=48   0.1065        −0.0221      0.1585                0.2396
+Long mean trial R² is deeply negative (spikes −1.17, fused −0.41)
+even when concat still prefers fused.
+
+Paper language: "A private-path mixer improved in-session fusion on
+one LTO block. It was not evaluated as full CV. Naive concat fusion
+failed session and mouse holdout on the full CV that does exist.
+Any claim that LFP 'adds' to spikes must survive LSO/LMO, not LTO."
+Do not title a paper around 0.292.
+
+15.6 Extras in the 390 (11 stems) — LTO spike_lfp concat unless noted
+
+    stem          LTO spikes  LTO fused  LSO fused  notes
+    pos none      0.1753      0.2170    −0.0614
+    pos probe     0.1672      0.2193    −0.4458     worst LSO fused
+    pos depth     0.1684      0.2262    −0.2377
+    pos local     0.1798      0.2318    −0.1542
+    history       0.2054      0.2284    −0.3113
+    bandconv      0.2038      0.2187     0.0040
+    gru           0.2209      0.1837     0.1367     LTO fused HURTS
+    kalman        0.2551      0.1543     0.0240     2nd best LTO spikes;
+                                                    LMO lfp −0.4473 worst concat
+    recurrent     0.2605      0.1918    −0.0532     best LTO spikes extra;
+                                                    LMO spikes −0.1941
+    cde           0.1704      0.1515    −0.3473
+    soft unnorm   0.2306      0.2274    −0.1013
+
+Worst 20 concat overall are almost all LSO extras/cores.
+Best 20 are all LTO. No HP sweep.
+
+Example punch trials (lfp-conclusions-bands-trials):
+    CSHL049 t159  LFP overshoot  spikes 0.778  LFP −0.189  fuse −0.039
+    ZFM-01936 t92 LFP flat
+    CSH_ZAD_026 / 81a78eac t211 LFP better  spikes −0.609  LFP 0.52  fuse 0.209
+    CSHL059 t217  fuse helps  0.574 vs −0.068 / 0.087
+    ZM_2240 t55   fuse hurts  0.454 / 0.166 / −0.636
+    CSHL060 t159  all good    0.815 / 0.789 / 0.841
+
+15.7 What LFPFuse / LFP code did NOT run
+
+    remaining 19 LTO blocks of hard-private
+    full LSO/LMO of hard-private (not the PL033 single fold)
+    hp_oat / --grid full (no d32/d128/q2/σ25 tags in scores.csv)
+    per-session LFP scaler
+    LeftIpsi LFP (no ModelDataLeftIpsiLFP)
+    private fusion full CV
+    nogamma as a trained specialist rather than a forward-time zero
+    electrode encoder full CV (prelim only)
+    hierarchical / GNN LFP full CV (coded, not in metrics HTML)
+    arch/full combinatorial grid (390 = pilot/core family, not
+        full pos×enc×temp × assoc × fuse)
+
+
+================================================================================
+16. TRACE WEBSITES AND PUNCH-FIGURE DATA
+================================================================================
+
+16.1 ExperimentsClean traces
+
+    experiments_clean_traces.html
+    experiments_clean_traces_overlay.canvas.tsx
+    experiments_clean_traces_lfp.html
+    experiments_clean_traces_clusters_full.html
+    experiments_clean_metrics.html
+    experiments_clean_metrics_lfp.html
+
+Cluster filters (learned HDBSCAN, manual atlas names, rule-based
+shape) still apply on the LFP viewer. Spike-only curves are joined
+on (eid, trial_index) from any fold of the same eval.
+
+16.2 LFPFuse LTO hard-private traces
+
+    lfpfuse_lto_hard_private_traces.html
+    lfpfuse_lto_hard_private_traces_data.js
+    build_lfpfuse_lto_traces.py
+    win groups: fuse / lfp / spk
+    duration + comparison-group aggregates are on the site
+    (57% fusion>spikes; 20% spikes win all five inputs)
+
+Netlify zip: /Users/Stefan/Desktop/experiments_clean_netlify.zip
+(includes traces). Local preview used http.server (file:// blocked).
+
+16.3 Punch figure (not a bar chart)
+
+Canvas: paper-punch-figures.canvas.tsx
+DATA from /tmp/fig_punch_pack.json
+LTO n=265 heatmaps + quintiles + onset scatter + R² scatter
+
+Figure A: RT-sorted heatmaps (true vs predicted paw speed).
+Figure B: trial R² spikes vs LFP scatter.
+This is the visualization that packs a punch. Replot from source
+for a paper; do not screenshot the canvas.
+
+16.4 Other canvases (interpretation; replot, do not screenshot)
+
+    experiment-map, experiments-clean-progress,
+    experiments-clean-model-latents,
+    a1-clean-vs-modelv1, evaluation-folds-metrics,
+    modelv1-cv, modelv1-cv2, modelv1-cv2-holdout-clusters,
+    modelv1-success-failure-modes, modelv1-onset-timing,
+    modelv1-predicted-trajectories, modelv1-example-traces,
+    modelv1-training-curves, modelv1-extrap-fail,
+    modelv1-per-behavior, modelv1-vs-mltestcontra,
+    modelv1-formulation-a, modelv1-formulation-a-a1,
+    modelv2-formulation-b, hierarchical-formulation-c,
+    graph-formulation-d,
+    baselinev1-results, baselinev1-results-explained,
+    mltestcontra-decoding, bwm-leftipsi-decoding,
+    motor-hemi-by-paw, model-data-left-analysis,
+    model-data-right-contra-analysis,
+    n-bins-by-stimulus-brightness, trial-n-bins-distribution,
+    rightcontra-behavior-atlas, rightcontra-trajectory-atlas,
+    trajectory-atlas-removed, training-from-atlas,
+    modelv1clusters-v2-full-analysis, modelv1clusters-v2-plots,
+    modelv1clusters-v2-explain, modelv1clusters-v2-pilot,
+    modelv1clusters-prelim, modelv1clusters-length-shape,
+    modelv1clusters-transformer-44,
+    lfp-conclusions-bands-trials, lfp-models-r2-onset,
+    lfpfuse-pilot-scores, lfp-vs-spikes-attention,
+    lfp-prelim-scores, lfp-rightcontra-qc
+
+
+================================================================================
+17. NEGATIVE, NULL, AND UNDERPOWERED RESULTS (KEEP THEM)
+================================================================================
+
+These constrain the story. They are not failed homework.
+
+    Extrapolation of the last 10% of the trial fails (paw attn A1
+        pooled −0.027). Those bins are the movement.
+    Signed paw velocity does not transfer.
+    Rate-only linear baselines stay near the mean null (B1–B3).
+    onset_peak loss destroys concat R² and explodes delayed MAE.
+    Hierarchical adapters: interp 0.347 vs GRU 0.246; LOSO 0.148,
+        LOMO 0.138. Help interpolation, not a new mouse.
+    Unit graph: LOSO 0.093, LOMO 0.080 (one fold −0.242). Does not
+        beat A1 on transfer.
+    Voxel CNN 0.382 is one session vs A attn 0.259. Occupancy
+        Jaccard 0.008–0.014 across sessions. Not transfer.
+    Anatomy (CCF) helps interpolation, hurts transfer
+        (paw LOSO 0.040 vs A1 0.136, n=52).
+    Naive spikes+LFP concat fusion collapses on LSO GRU
+        (0.064 vs spikes 0.158).
+    LFPFuse: 3/30 cores beat spikes on LSO+LMO; none on both;
+        high-γ is LSO-toxic.
+    Private fusion contaminates the 53/265 trials where spikes
+        already sufficed (fusion concat 0.022 vs spikes 0.332).
+    BrainWideBench choice bal_acc 0.5. We do not have a positive
+        choice result.
+    LSTM in MLtestcontra ~ session mean.
+    Long / delayed / 6.25% / hill trials: R² near 0 or negative
+        even when short snaps are +0.5.
+    Mean trial R² is a bad metric (quiet tails).
+    Inverse sampling hurts wheel while modestly helping paw LOSO
+        (0.291→0.305, n=5).
+
+
+================================================================================
+18. WHAT EXISTS IN CODE BUT WAS NEVER RUN
+================================================================================
+
+Dataset / behavior
+
+    ModelData both-paw folder (4,879 trials) as a decoder corpus
+    Re-extract right-camera paw_r for used_paw-mismatch trials
+    DLC vs LP regime-agreement as a QC drop
+    Mixed-bin rate (still vs coupled inside one 20 ms bin) table
+    Second-human scoring of wheel_paws / PawStrats
+    Regime-stratified concat R² table (coupled vs decoupled bins)
+    Clustering of neural activity or LFP trajectories
+    Matching HDBSCAN modes to still/coupled/decoupled time-share
+        as a saved table
+    Drop unclustered ∩ rarity ≥ p95 from the decoder corpus
+        (recommended, not applied)
+    0% contrast as its own decoder (detect-absence task)
+
+Laterality
+
+    Matched LeftIpsi vs RightContra A1 transfer (the hypothesis
+        in writeup2 §19.7 / §20.5)
+    MOp-only vs MOs-only vs CP-only transfer table as a paper claim
+    Ipsilateral CST / ICMS literature test (we selected contra
+        because of the grid)
+
+Spike models
+
+    Modelv1 --log1p amplitude ceiling as a completed CV table
+    --double depth
+    graph --func-window
+    hierarchical λ>0 alignment loss
+    Formulation B on full LOSO/LOMO
+    Formulation C/D on full LOSO/LOMO (only 11-fold pilots)
+    Voxel CNN on full LOSO/LOMO
+    CEBRA / LFADS / POYO / NDT2 on this paw target
+    Onset-aligned training as a control (would raise R² and
+        change the question)
+    Time-warp / DTW
+    Restrict training to short trials (would raise R², change
+        the question)
+    3-way regime classification head
+    Coupled-bins-only specialist
+    Wait-time as an explicit target
+    Finish Clean LMO for ZM_2241 and ZM_2245 (30/32 mice)
+
+LFP / fusion
+
+    Full LTO/LSO/LMO CV of hard-private fusion
+    Remaining 19 LTO blocks
+    hp_oat
+    Per-session LFP z-score
+    LeftIpsi LFP
+    Bipolar vs CAR as a trained comparison (QC inspect only)
+    High-γ-only decoder
+    LFP on LeftIpsi / both-paw
+    Private fusion with a different λ
+
+Do not write any of the above as results.
+
+
+================================================================================
+19. GAPS, CAVEATS, CLAIM FILTER
+================================================================================
+
+19.1 What not to claim
+
+  1. We did not show that motor cortex "encodes" the paw in the
+     sense of a generative dynamical system. We showed a decoder
+     with a stimOn-aligned template.
+  2. We did not show contralateral superiority. We selected the
+     contralateral condition because of the recording grid.
+  3. We did not show that LFP is useless. We showed it loses
+     concat R² to spikes on transfer and that naive fusion is
+     not an ensemble.
+  4. We did not show that private fusion generalizes. We showed
+     it on one LTO block.
+  5. We did not show that high-γ is motor-relevant. We showed it
+     is session-specific in the architecture screen.
+  6. We did not time-warp, align to movement onset for training,
+     or restrict to short trials. Those would raise R² and change
+     the question.
+  7. Single-fold numbers are not CV means.
+  8. Do not compare Clean LTO 0.205 to Modelv1 LOSO 0.155 as if
+     they were the same test. LTO is same neurons, later in the
+     session.
+  9. We did not show that still/coupled/decoupled is represented
+     as a discrete neural state. We labelled behavior that way.
+ 10. We did not show that HDBSCAN modes are motor primitives in
+     the Berman sense (recurring pose-spectrogram motifs with a
+     neural correlate). We showed density modes of wheel+paw
+     traces.
+ 11. We did not quantify inter-rater agreement on wheel_paws.
+ 12. We did not decode the both-paw (bimanual) 25% of ModelData.
+
+19.2 Metric and protocol traps (repeat)
+
+    concat-bin R² is SSE-weighted toward short-early high-amplitude
+    mean trial R² is wrecked by quiet tails
+    median trial R² is the robust per-trial summary
+    train-mean LTO is already +0.170 — beat that, not zero
+    Clean LTO ≠ Modelv1 LOSO ≠ 10% trial holdout ≠ LFPFuse lto05
+    LFPFuse LSO n=54 and LMO n=146 are the same mouse (PL033)
+    folder 7,191 ≠ decoder 6,225 ≠ historical 5,752
+    v_still (~140–320 adaptive) ≠ sticky onset 150 px/s / 40 ms
+    k-means c0–c5 ≠ HDBSCAN 0–13 ≠ Modelv1clusters v2 family c0–c3
+    used_paw ≠ wheel_paws
+    paw_r on a camera ≠ anatomical right paw
+
+19.3 Gaps before submission (not optional if the claim is in the paper)
+
+    G1  Full LTO/LSO/LMO CV of hard-private fusion. Until then,
+        private fusion is a pilot.
+    G2  Finish Clean LMO for ZM_2241 and ZM_2245 (30/32).
+    G3  Matched LeftIpsi vs RightContra A1 transfer if laterality
+        is more than motivation. Currently it must not be a result.
+    G4  Per-session LFP scaler vs pooled scaler (unrun).
+    G5  Replot every main-figure panel from source files; do not
+        screenshot canvases. Concat R² SEM = fold SD / √n.
+    G6  Example traces with eids/trial indices listed.
+    G7  If reviewers want a BWM-style choice decoder: we do not
+        have a positive choice result. Omit or run it properly.
+    G8  Ethics / data-availability: IBL public data, OpenAlyx, this
+        paper's trial lists and scores. No new animals.
+    G9  If the paper wants "spikes predict the limb when the wheel
+        is idle": produce a regime-stratified R² table. It does
+        not exist yet.
+
+Nice-to-have, not blocking a spikes-only paper:
+    Formulation B/C/D on full LOSO/LOMO; CEBRA or linear Kalman on
+    the same folds; onset-aligned training as a control.
+
+
+================================================================================
+20. PUBLISHABLE FINDINGS
+    (the only claims a paper may lead with)
+================================================================================
+
+Attach n, metric, and protocol to every sentence.
+
+20.1 Paw speed is decodable from contralateral MOp/MOs spikes,
+     including on a new session or mouse, but the effect is modest
+     and noisy
+
+    Clean TRACE MSE, concat R²:
+        LTO n=20   A1 GRU  +0.205 ± 0.007  vs train-mean +0.170 ± 0.006
+        LSO n=35   A1 GRU  +0.158 ± 0.051  vs train-mean +0.116 ± 0.049
+        LMO n=30   A1 GRU  +0.141 ± 0.037  vs train-mean +0.132 ± 0.030
+                   A1 TF Huber +0.159 ± 0.031  (A1 peak on LMO)
+    Modelv1 CV2 attn A1 paw fold-mean: LOSO n=52 ~0.15, LOMO n=32 ~0.15.
+
+20.2 Wheel speed is easier than paw speed; decode them separately
+
+    Modelv1 CV2 attn A1 wheel pooled: LOSO 0.300, LOMO 0.299.
+
+20.3 Anatomy (CCF xyz + region) helps interpolation and hurts transfer
+
+    Paw LOSO n=52: attn+anatomy 0.040 vs attn A1 0.136.
+    A permutation-invariant set over units, without anatomical
+    coordinates as features, is the transfer model.
+
+20.4 The decoder is a short-turn timing template, not a
+     wait-then-move controller
+
+    ~63.5% of decoder trials are two short k-means clusters.
+    Length Spearman −0.51 to −0.58.
+    Short median trial R² 0.54–0.57; ≥48 bins −0.32 to −0.46.
+    Collapse is 16.5–21.6% of trials and 51–64% of SSE.
+    Onset LOSO A1: MAE 105.8 ms, on-time 43.5%, n_true=6,163.
+    Delayed (>400 ms): on-time 6–10%, MAE ~600 ms.
+    Onset R² negative: stereotyped ~160 ms RT.
+    HDBSCAN short·early +0.56 to +0.61; long·delayed −0.355.
+    Delayed trials visit 24–27 of 30 mice in the removed atlas.
+    They are the interesting failure, not rare junk.
+
+20.5 Behavior is not one movement: contrast and length split the world
+
+    k-means k=6: table in §9.2. Long delayed combined = 9.6%.
+    HDBSCAN: 14 modes, 23.95% unclustered (n=6,225).
+    Removed atlas: 17 modes, ~27% unclustered (n=5,925 / 30 mice).
+    Contrast split: 6.25% is multimodal (11 wheel modes); 25% is
+    ~90% one short-early paw mode.
+    Pooling contrasts mixes two kinematic worlds. Concat R² on
+    the pooled corpus is dominated by the easy blob.
+    Do not drop long delayed trials. Mouse-visit fraction is high.
+    NYU-30 quiet-paw and NYU-48 fast-paw pockets are lab-idiosyncratic,
+    not corpus-wide primitives.
+
+20.6 The paw, not the wheel, is the motor object; three regimes
+     exist; which paw turned the wheel is not a left-paw species
+     fact
+
+    Methods-grade, but the counts are findings:
+        wheel_paws on ModelData: left 37.2%, right 37.5%, both 25.3%.
+        25% bimanual is not rare.
+        used_paw disagrees with wheel_paws on thousands of trials.
+        Motor units 97.7% left hemisphere (recording grid).
+        RightContra is 100% contralateral pairing by construction.
+
+    still / coupled / decoupled is the scientific motivation and
+    a labelled feature. A quantitative neural result stratified
+    by regime is a GAP (G9).
+
+20.7 LFP band power is weakly predictive within session and does
+     not beat spikes on session or mouse holdout
+
+    Section 13.6 table. Naive fusion collapses on LSO GRU.
+    LFP wins ~30% of LTO GRU trials (5,239). Heterogeneity, not
+    an ensemble.
+
+20.8 What LFP looks at is a one-session probe, not CV
+
+    Section 14. Fusion uses LFP on that session (occlusion Δ +0.061).
+    Rank bands with |W|, not single-band occlusion.
+
+20.9 Private-path fusion helped in-session on one LTO block and
+     was not evaluated as full CV
+
+    hard+private fused concat 0.292 vs spikes 0.239, n=265.
+    High-γ helps LTO and destroys LSO in the 15-core means.
+    Motivate a full-CV rerun. Do not headline 0.292.
+
+20.10 Negative results that ARE publishable
+
+    Extrapolation of last 10% fails.
+    Signed paw velocity does not transfer.
+    Rate-only linear ~ null.
+    onset_peak loss destroys concat R².
+    Hierarchical / graph / voxel did not beat A1 on transfer
+    in the pilots that exist.
+
+
+================================================================================
+21. FIGURE LIST
+================================================================================
+
+Five main figures. If the journal allows six, split Fig 5. Every
+panel must be re-plotted from source data, not screenshots of
+canvases. Axis titles on every plot. n and protocol in every caption.
+
+FIG 1. Task, laterality, and the object we decode
+  A  IBL visual decision schematic (Gabor, wheel, reward) with BOTH
+     stimulus sides reported by the RIGHT paw. Cite IBL 2021 behavior.
+  B  Neuropixels in left MOp/MOs; Allen CCF; drop right-hemisphere
+     units. Counts: 32 mice, 52 sessions, 2,408 motor units, ~85% L5/L6a.
+  C  One example trial: spikes, paw speed, wheel |ω|, stimOn /
+     firstMovement / feedback. Show a coupled trial and a
+     decoupled/still trial if space.
+  D  Why the paw: schematic of still / coupled / decoupled.
+     Motivation, not a neural result.
+  Caption must say 7,191 folder trials vs 6,225 decoder trials.
+
+FIG 2. The movement is not one movement
+  A  Histogram of trial length for the 6,225. Mark median 18 bins.
+     Stack or color by k-means cluster (§9.2).
+  B  HDBSCAN atlas: 2-D embedding colored by length or by contrast.
+     Report 14 modes / 24% unclustered (full) or 17 / ~27% (removed).
+  C  Contrast split: number of kinematic modes at 6.25% vs 25%.
+     Hard = multimodal; easy = one short-early blob.
+  D  Example mean traces: short·early vs long·delayed (paw and wheel).
+     Same shape, different wait.
+  Point: concat R² will be dominated by panel D-left.
+
+FIG 3. Spikes decode paw speed across trials, sessions, and mice
+  A  Concat R²: train-mean vs A1 GRU vs A1 TF, LTO n=20, LSO n=35,
+     LMO n=30. Error bars = SEM across folds. Optional: Modelv1
+     CV2 LOSO/LOMO as a second grouping, clearly labeled.
+  B  Anatomy vs A1 on transfer: paw LOSO 0.040 vs 0.136 (n=52),
+     plus interpolation where anatomy helps.
+  C  Wheel vs paw, same A1, LOSO/LOMO (wheel ~0.30, paw ~0.15).
+  D  Fold scatter (each LSO session a point) so the huge LSO SEM
+     is visible.
+  Do NOT put hierarchical/graph/voxel in this figure.
+
+FIG 4. Failure mode: a stimOn-aligned template that misses delayed waits
+  A  Example traces: one tracked short trial vs one collapsed
+     long/delayed (true vs predicted paw speed). Mark onsets.
+     The punch alternative: RT-sorted heatmaps (true vs pred),
+     paper-punch-figures.canvas.tsx.
+  B  Median trial R² (or concat) vs length bin. Spearman −0.5.
+  C  Onset: predicted vs true RT scatter, or on-time % vs true RT
+     bin. Canonical ~160 ms RT; delayed MAE ~600 ms.
+  D  Stacked modes: tracked / mistimed / collapsed / under-amplitude,
+     and the share of SSE in collapsed (~50–64%).
+  Point: polishing tracked trials will not move the CV table.
+
+FIG 5. LFP vs spikes vs fusion — full CV, then mechanism
+  A  Concat R², three architectures × {spikes, LFP, fused} ×
+     {LTO, LSO, LMO}. Section 13.6. This is the LFP result.
+  B  Trial win-rate stacked bars. LFP wins ~30% of trials; concat
+     still prefers spikes.
+  C  Three example traces from the LTO hard-private website or
+     Clean traces: (i) LFP fails, fusion follows LFP; (ii) LFP
+     better, spikes early; (iii) fusion helps when both experts
+     are wrong. Report trial R² on the panel.
+  D  Encoder |W| band shares — n=3 folds, say so.
+  E  Attended-minus-uniform lift, A1 TF, n=96 one session.
+     Tokens ≠ bands. Fused high-γ −0.29 vs spike lift +0.22.
+  F  Small: high-γ on/off in the LFPFuse 15-core means. Caption:
+     architecture screen, one fold, not CV.
+
+  If five figures: keep 5A–C in main, move 5D–F to supplement.
+  If six: 5 = CV+traces, 6 = bands+lift+high-γ.
+
+NOT a main figure
+  Private fusion 0.292 bar chart as the LFP headline.
+  390-job heatmap of all assoc × fuse × input.
+  Gate/residual equations (Methods box).
+  LeftIpsi ridge.
+  BrainWideBench.
+  onset_peak loss.
+  Voxel CNN 0.382.
+
+Supplementary figures
+  S1  Dataset flow (BWM → RightContra) with every cut and n.
+  S2  Regime machine: v_still, contact baseline, example labeled
+      traces (still / coupled / decoupled) + wheel_paws rule.
+  S3  LFP QC: spectra, CAR vs bipolar, 50 vs 60 Hz labs, 4 inspect
+      sessions.
+  S4  Clean vs Modelv1 protocol diagram.
+  S5  Hierarchical / graph / voxel pilots as negative architecture.
+  S6  LFPFuse 15-core table × LTO/LSO/LMO.
+  S7  Duration and comparison-group aggregates for hard-private
+      LTO n=265.
+  S8  Occlusion table (unstable single bands; all-LFP Δ +0.061).
+  S9  Sampling/loss pilot (inverse vs uniform, MSE vs onset_peak).
+  S10 Additional traces (fusion hurts; all three good).
+  S11 Unit yield across days for one multi-session mouse
+      (CSH_ZAD_026).
+  S12 PawStrats stills: left-dominant, right-dominant, both.
+  S13 used_paw vs wheel_paws disagreement counts.
+  S14 Motor-hemi vs paw (97.7% left M1).
+
+
+================================================================================
+22. PAPERS TO CITE
+================================================================================
+
+Look up the exact bibliographic record (year, pages, DOI) before
+locking the reference list. Titles below are enough to find them.
+
+22.1 Dataset and task (must cite)
+
+  International Brain Laboratory et al. (2021) Cell.
+    "Standardized and reproducible measurement of decision-making
+    in mice." Behavior, wheel, contrast schedule.
+
+  International Brain Laboratory et al. (2025) Nature.
+    Brain-Wide Map. Choice and wheel decoding; Neuropixels 1.0
+    freeze this dataset is carved from. Methods must say where we
+    follow them (bwm_include, unit label≥1, spike revision) and
+    where we diverge (paw not wheel, motor-only, RightContra,
+    stimOn-aligned variable-length trials).
+
+  Jun, Steinmetz, Siegle, Harris, Carandini et al. (2017) Nature.
+    Neuropixels 1.0.
+
+  Pachitariu, Steinmetz, Kadir, Carandini, Harris — Kilosort.
+    Spike sorting the BWM used.
+
+  Wang et al. (2020) Cell. Allen Mouse Common Coordinate Framework.
+  IBL histology / CCF alignment (cite BWM methods).
+
+22.2 Why the paw, not the wheel; uninstructed movement
+
+  Musall, Kaufman, Juavinett, Gluf, Churchland (2019) Nat Neurosci.
+    Uninstructed movements dominate cortical activity.
+
+  Stringer, Pachitariu, Steinmetz, Reddy, Carandini, Harris (2019)
+    Science. Spontaneous behaviors explain population variance.
+
+  Churchland, Cunningham, Kaufman, Foster, Nuyujukian, Ryu, Shenoy
+    (2012) Nature — reaching population dynamics. We are NOT
+    claiming jPCA. The IBL turn is not a ballistic reach.
+
+  Mathis et al. (2018) Nat Neurosci — DeepLabCut.
+  Biderman, Whiteway, et al. / IBL — Lightning Pose.
+
+22.3 Motor laterality (Methods, not a result)
+
+  Lemon (2008) Annu Rev Neurosci. Descending pathways.
+  Brus-Ramer, Carmel, Martin (2009) J Neurosci. Ipsilateral map
+    collapses without contralateral M1 / pyramid.
+  Gonzalez, Gharbawie, Williams, et al. (2004) EJN. Unilateral
+    lesions impair ipsilateral skilled reach too.
+  Hwang, Dahlen, Hu, et al. (2019) Sci Adv. Overtraining reduces
+    M1 necessity on a joystick.
+  Graziano — motor maps.
+  We selected contralateral pairings; we did not test laterality.
+
+22.4 Behavioral density / motor primitives (atlas)
+
+  Berman, Choi, Bialek, Shaevitz (2014) J R Soc Interface.
+    Mapping the stereotyped behaviour of freely moving fruit flies.
+    The PCA→UMAP→HDBSCAN atlas is this move applied to wheel+paw
+    traces, not pose spectrograms, not Drosophila. Cite as method
+    ancestor, not as a replication.
+
+  Wiltschko, Johnson, Iurilli, et al. (2015) Neuron. MoSeq.
+    Discrete behavioral syllables. We did not fit an AR-HMM on
+    pose. Do not cite as if we ran MoSeq.
+
+22.5 Neural decoding, set models, transfer across animals
+
+  Glaser, Benjamin, Chowdhury, Perich, Miller, Kording (2020)
+    PLOS Comp Bio. ML for neural decoding.
+  Pandarinath, O'Shea, Collins, et al. (2018) Nat Methods. LFADS.
+    We did NOT use LFADS.
+  Ye, Pandarinath et al. — NDT / NDT2.
+  Azabou, Arora, et al. — POYO.
+    Contemporaneous "unit identity is not shared across sessions."
+    A1 is the small, task-specific version of that idea.
+  Schneider, Lee, Mathis (2023) Nature. CEBRA. Different objective.
+  Zaheer et al. (2017) NeurIPS. Deep Sets.
+  Lee et al. (2019) ICML. Set Transformer.
+  Vaswani et al. (2017) NeurIPS. Attention is all you need.
+    For the causal Transformer variant, not as a neuroscience claim.
+  Willett, Avansino, Hochberg, Henderson, Shenoy (2021) Nature /
+    related BMI. Contrast: within-subject, often cursor velocity,
+    not cross-mouse paw speed in a decision task.
+
+22.6 LFP origin, bands, high-gamma as spike proxy
+
+  Buzsáki, Anastassiou, Koch (2012) Nat Rev Neurosci. Origin of LFP.
+  Einevoll, Kayser, Logothetis, Panzeri (2013) Nat Rev Neurosci.
+  Ray & Maunsell (2011) PLOS Biology. High-gamma as local spiking
+    proxy. We need this because our result is that high-γ is
+    session-specific for paw-speed transfer, i.e. NOT a drop-in
+    spike surrogate here.
+  Crone, Miglioretti, Gordon, Lesser — ECoG gamma and movement.
+  Pesaran, Vinck, Einevoll, Sirota, Fries, Siegel — LFP decoding
+    and spike-LFP coupling reviews.
+  Manning, Jacobs, Fried, Kahana (2009) J Neurosci. Broadband
+    power vs oscillations.
+  Hall, de Cheveigné, et al. — line noise, CAR, referencing.
+  Logothetis (2003/2008) — LFP vs spikes vs fMRI, if discussing
+    what LFP can contain that sorted spikes drop.
+
+22.7 IBL decoding of choice and wheel (to position against)
+
+  Findling, Hubert, IBL, et al. — brain-wide choice decoding
+    (BWM Nature figures and companions).
+  Our claim is not "we beat BWM at choice." We ask a different
+  question (paw kinematics from motor cortex, cross-animal).
+
+22.8 Attention / gating / private latents (methods only)
+
+  Do not build a related-work section around FiLM, GRU gates, or
+  residual networks unless the paper is an ML methods paper.
+  Private/shared latents follow a representation-learning
+  tradition. Cite one standard disentangling/multi-view paper if
+  a reviewer asks, not as a neuroscience precedent.
+
+22.9 Do not cite as if we replicated them
+
+  We did not run LFADS, CEBRA, POYO, MoSeq, or the BWM choice
+  decoder on this paw target. Related work, not baselines, unless
+  you actually run them.
+
+
+================================================================================
+23. FILE INDEX
+================================================================================
+
+Dataset narrative
+    /Users/Stefan/Desktop/BrainMap/BehaviorRes/writeup.txt
+    /Users/Stefan/Desktop/BrainMap/BehaviorRes/writeup2.txt
+    This file: /Users/Stefan/Desktop/paper_briefing_rightcontra_lfp.txt
+    Copy:      /Users/Stefan/Desktop/BrainMap/BehaviorRes/paper_briefing_rightcontra_lfp.txt
+
+Cohort CSV
+    /Users/Stefan/Desktop/MOUSELAB/BWM_2023_12_mice_with_motor_cortex_recordings.csv
+
+Folders (pickles; do not dump them into a paper)
+    BehaviorRes/Database
+    BehaviorRes/DatasetFiltered
+    BehaviorRes/DatabaseDiscretized
+    BehaviorRes/DatasetFilteredDiscretized
+    BehaviorRes/ModelData
+    BehaviorRes/ModelDataLeft
+    BehaviorRes/ModelDataRight
+    BehaviorRes/ModelDataLeftIpsi
+    BehaviorRes/ModelDataRightContra
+    BehaviorRes/ModelDataRightContraLFP
+
+Scripts
+    fullData.py                          Step A warehouse
+    enrich_and_discretize.py             velocity + regimes + 20 ms
+    label_wheel_paws.py                  effector label
+    rescale_paw_speed.py                 Step K ×2 and 2D speed
+    rebuild_wheel_paw_traces.py          wheel-coupled paw traces
+    Modelv1.py                           A / A1, onset, CV
+    ExperimentsClean.py                  LTO/LSO/LMO, LFP attach
+    lfpfuse.py                           association, FuseHead
+    analyze_lfp_vs_spikes.py             |W|, lift, occlusion
+    build_lfp_features.py                voltage pipeline
+    build_lfpfuse_lto_traces.py
+    build_lfp_viewer_pages.py
+
+Scores
+    experiments_clean_metrics.html
+    experiments_clean_metrics_lfp.html
+    lfp_vs_spikes_analysis.json
+    lfp_combined_report.json
+    LFPFuse/paw_speed/scores.csv
+
+Traces
+    experiments_clean_traces.html
+    experiments_clean_traces_lfp.html
+    experiments_clean_traces_clusters_full.html
+    lfpfuse_lto_hard_private_traces.html
+    PawStrats/pawstrats_trials.json  (+ 8 mp4s)
+
+Punch figure
+    canvases/paper-punch-figures.canvas.tsx
+    /tmp/fig_punch_pack.json
+
+Netlify
+    /Users/Stefan/Desktop/experiments_clean_netlify.zip
+
+
+================================================================================
+KEY NUMBERS CHEAT SHEET (copy into figure captions)
+================================================================================
+
+  Folder RightContra     32 mice, 52 sessions, 7,191 trials, 2,408 motor units
+  Decoder after 13 bins  6,225 trials
+  ModelData              19,277 trials; left 7,173 / right 7,225 / both 4,879
+  Clean LTO paw A1 GRU   concat R² +0.205 ± 0.007   n=20
+  Clean LSO paw A1 GRU   concat R² +0.158 ± 0.051   n=35
+  Clean LMO paw A1 GRU   concat R² +0.141 ± 0.037   n=30
+  Clean LMO A1 TF Huber  concat R² +0.159 ± 0.031   n=30/32
+  Train-mean LTO         +0.170 ± 0.006
+  Modelv1 CV2 paw A1 LOSO fold-mean ~0.15  n=52
+  Modelv1 CV2 paw A1 LOMO fold-mean ~0.15  n=32
+  Wheel A1 LOSO pooled   ~0.30
+  Anatomy vs A1 paw LOSO 0.040 vs 0.136    n=52
+  Paw onset LOSO A1      MAE 106 ms, on-time 43.5%, n_true=6,163
+  Delayed onset MAE      ~600 ms, on-time 6–10%
+  Short median trial R²  0.54–0.57; long ≥48 bins −0.32 to −0.46
+  Collapse share of SSE  51–64%
+  k-means short+short·high|ω|  39.5% + 24.0% = 63.5% of 6,225
+  HDBSCAN                14 modes, 23.95% unclustered, n=6,225
+  Contrast 6.25%         11 wheel modes, top cluster 26.2%
+  Contrast 25%           top paw cluster 91.4%
+  LTO LFP GRU concat     0.181 vs spikes 0.205   n=20
+  LSO fused GRU concat   0.064 vs spikes 0.158   n=35
+  LTO trial wins GRU     spikes 42.5 / LFP 30.7 / fused 26.6%  (5,239 trials)
+  Fused all-LFP occlusion 0.230 → 0.169  n=96, one session
+  Private fused LTO      concat 0.292 vs spikes 0.239  n=265, ONE block
+  fuse>spikes that block 152/265; spikes-wins-all 53/265
+  High-γ 15-core fused   LTO 0.226 → 0.215 without; LSO −0.150 → +0.021
+  Motor units left hemi  97.7% (2,408 / 2,464)
+  wheel_paws both        25.3% of ModelData
+
+================================================================================
+End of laboratory record.
+Draft a paper from Sections 1, 20, 21, and 22.
+Use Sections 3–18 to know what was tried, how, and with which n.
+Use Section 19 as a claim filter.
+================================================================================
