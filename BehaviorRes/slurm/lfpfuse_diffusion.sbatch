@@ -24,6 +24,10 @@ if [[ -n "${BEH_DIFF_ARGS:-}" ]]; then
   IFS='+' read -r -a EXTRA <<< "${BEH_DIFF_ARGS}"
 fi
 
-echo "host=$(hostname)  cwd=$(pwd)  cuda=${CUDA_VISIBLE_DEVICES:-}  local_job=${SLURM_ARRAY_TASK_ID}  global_job=${GLOBAL_JOB_ID}  offset=${OFFSET}  device=$DEVICE  extra=${EXTRA[*]}"
+export PYTHONUNBUFFERED=1
+if [[ -z "${BEH_FUSE_CACHE:-}" && -d /common/users/so504/Desktop/BehaviorRes/LFPFuse/paw_speed/cache ]]; then
+  export BEH_FUSE_CACHE=/common/users/so504/Desktop/BehaviorRes/LFPFuse/paw_speed/cache
+fi
+echo "host=$(hostname)  cwd=$(pwd)  cuda=${CUDA_VISIBLE_DEVICES:-}  local_job=${SLURM_ARRAY_TASK_ID}  global_job=${GLOBAL_JOB_ID}  offset=${OFFSET}  device=$DEVICE  extra=${EXTRA[*]}  fuse_cache=${BEH_FUSE_CACHE:-}"
 python -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())" || true
 python lfpfuse_diffusion.py --job "${GLOBAL_JOB_ID}" --device "$DEVICE" "${EXTRA[@]}"

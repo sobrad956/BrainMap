@@ -165,6 +165,23 @@ def n_params(model):
     return int(sum(p.numel() for p in model.parameters() if p.requires_grad))
 
 
+def _is_mem_err(err):
+    if isinstance(err, MemoryError):
+        return True
+    if type(err).__name__ in ("OutOfMemoryError", "CUDAOutOfMemoryError"):
+        return True
+    return "out of memory" in str(err).lower()
+
+
+def _write_fail(out, msg, job_i=None):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "error.txt").write_text(msg)
+    if job_i is not None:
+        (out / f"job_{int(job_i)}_error.txt").write_text(msg)
+    log(msg.splitlines()[-1] if msg else "failed")
+
+
 def freeze(model):
     model.eval()
     for p in model.parameters():
@@ -719,12 +736,37 @@ def pretrained_ckpt(eval_name, fold_id, model_name, checkpoint_dir):
     return Path(checkpoint_dir) / str(eval_name) / safe / str(model_name) / "trace" / "mse" / "model.pt"
 
 
+def checkpoint_roots(checkpoint_dir):
+    """Search this copy and the cluster BehaviorRes copy (rsync dest ≠ BrainMap path)."""
+    roots = []
+    env = os.environ.get("BEH_FUSE_CACHE")
+    for p in (
+        Path(checkpoint_dir) if checkpoint_dir else None,
+        Path(env) if env else None,
+        FUSE_CACHE,
+        ROOT.parent.parent / "BehaviorRes" / "LFPFuse" / "paw_speed" / "cache",
+        Path("/common/users/so504/Desktop/BehaviorRes/LFPFuse/paw_speed/cache"),
+        Path("/common/users/so504/Desktop/BrainMap/BehaviorRes/LFPFuse/paw_speed/cache"),
+    ):
+        if p is None:
+            continue
+        key = str(p)
+        if key in {str(x) for x in roots}:
+            continue
+        roots.append(p)
+    return roots
+
+
 def load_pretrained_blob(eval_name, fold_id, model_name, checkpoint_dir):
-    path = pretrained_ckpt(eval_name, fold_id, model_name, checkpoint_dir)
-    if path.exists():
-        log(f"  load LFPFuse ckpt {path}")
-        return torch.load(path, map_location="cpu", weights_only=False), path
-    return None, path
+    tried = []
+    for root in checkpoint_roots(checkpoint_dir):
+        path = pretrained_ckpt(eval_name, fold_id, model_name, root)
+        tried.append(path)
+        if path.exists() and path.stat().st_size > 0:
+            log(f"  load LFPFuse ckpt {path}  ({path.stat().st_size} bytes)")
+            return torch.load(path, map_location="cpu", weights_only=False), path
+        log(f"  miss LFPFuse ckpt {path}  exists={path.exists()}")
+    return None, tried
 
 
 def train_encoder_local(cfg, trials, tr_idx, va_idx, y_mean, y_std, stats, seed, ckpt_path, epochs=8):
@@ -870,13 +912,21 @@ def decode_from_private(model, zc, zs, zl, batch):
 def cache_latents(kind, model, blob, trials, idx, stats, cfg, cache_path, dev):
     cache_path = Path(cache_path)
     with file_lock(cache_path.with_name(cache_path.name + ".lock")):
-        if cache_path.exists():
+        if cache_path.exists() and cache_path.stat().st_size > 0:
             return dict(np.load(cache_path, allow_pickle=True))
-        return _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev)
+        try:
+            return _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev, batch=4)
+        except Exception as err:
+            if not _is_mem_err(err):
+                raise
+            log(f"  cache {cache_path.name} OOM at batch=4 ({err}); retry batch=1")
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            return _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev, batch=1)
 
 
-def _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev):
-    ld = fuse.make_loader(trials, idx, blob["y_mean"], blob["y_std"], stats, cfg, False, 0, batch=4)
+def _cache_latents_compute(kind, model, blob, trials, idx, stats, cfg, cache_path, dev, batch=4):
+    ld = fuse.make_loader(trials, idx, blob["y_mean"], blob["y_std"], stats, cfg, False, 0, batch=int(batch))
     rows = []
     with torch.no_grad():
         cursor = 0
@@ -2469,6 +2519,13 @@ def prepare_bundle(args, cfg, dummy):
     else:
         trials, meta = mv.load_corpus()
         fuse.attach_fuse(trials)
+        n_stamped = 0
+        for t in trials:
+            if t.get("hard_idx") is None and t.get("lfp_xyz") is not None:
+                fuse.stamp_geometry(t)
+                n_stamped += 1
+        if n_stamped:
+            log(f"stamped fuse geometry on {n_stamped} trials missing hard_idx")
         log(f"corpus {len(trials)} trials, {pd.DataFrame(meta).eid.nunique() if meta else '?'} sessions")
     ec.annotate_trials(trials)
     ec.bind_objective(trials, "trace")
@@ -2523,11 +2580,21 @@ def load_kind(kind, bundle, args, cfg, out, dummy):
     if not dummy:
         blob, path = load_pretrained_blob(rec["eval"], rec["fold_id"], rec["model"], args.checkpoint_dir)
     if blob is None:
+        tried = path if isinstance(path, list) else [path]
+        allow_train = bool(dummy or getattr(args, "train_encoder", False))
+        if not allow_train:
+            lines = "\n".join(f"  {p}" for p in tried)
+            raise SystemExit(
+                f"no pretrained LFPFuse encoder for {kind} ({rec['model']}) "
+                f"{rec['eval']}/{rec['fold_id']}. tried:\n{lines}\n"
+                "Point --checkpoint-dir at the cluster LFPFuse cache, or pass --train-encoder "
+                "to fit a local copy under LFPFuseDiffusion/ (does not overwrite LFPFuse/)."
+            )
         local = out / "cache" / "encoders" / rec["model"] / "model.pt"
         blob, _hist = train_encoder_local(
             rec, bundle["trials"], bundle["tr_idx"], bundle["va_idx"], bundle["y_mean"], bundle["y_std"], bundle["stats"], cfg["seed"], local, epochs=1 if dummy else 12
         )
-        log(f"  encoder {kind} trained locally (no LFPFuse overwrite); looked for {path}")
+        log(f"  encoder {kind} trained locally (no LFPFuse overwrite); looked for {tried}")
     else:
         log(f"  encoder {kind} from {path}")
     dev = slurm_utils.device_of()
@@ -2537,7 +2604,11 @@ def load_kind(kind, bundle, args, cfg, out, dummy):
         cpath = out / "cache" / f"{kind}_{split}.npz"
         if args.force_recache and cpath.exists():
             cpath.unlink()
+        log(f"  cache latents {kind}/{split} n={len(idx)}")
         packs[split] = cache_latents(kind, model, blob, bundle["trials"], idx, st, rec, cpath, dev)
+    model.cpu()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return rec, blob, model, packs
 
 
@@ -2621,14 +2692,21 @@ def run(args):
     set_seed(cfg["seed"])
     dev = device_of(args.device)
     out = run_dir(args.output_dir, args.split if not dummy else "dummy", args.fold if not dummy else "dummy", cfg["seed"])
-    _LOG_FH = open(out / "run.log", "a")
+    _LOG_FH = open(out / "run.log", "a", buffering=1)
     if job_cfg is not None:
         slurm_utils.begin_job(out, job_i, slurm_utils.tag_of(job_cfg), **job_cfg)
         log(f"array job {job_i}  {job_cfg}  device={dev}")
     try:
         return _run_body(args, cfg, dummy, dev, out)
     except Exception:
-        slurm_utils.write_status(state="failed", error=traceback.format_exc()[-2000:])
+        msg = traceback.format_exc()
+        slurm_utils.write_status(state="failed", error=msg[-2000:])
+        _write_fail(out, msg, job_i)
+        raise
+    except SystemExit as err:
+        msg = traceback.format_exc() + f"\n{err}"
+        slurm_utils.write_status(state="failed", error=str(err)[-2000:])
+        _write_fail(out, msg, job_i)
         raise
     finally:
         if _LOG_FH is not None:
@@ -2658,6 +2736,7 @@ def _run_body(args, cfg, dummy, dev, out):
     for kind in ("spikes", "lfp", "fused", "private"):
         if kind not in wanted:
             continue
+        log(f"load encoder {kind}")
         rec, blob, model, pack = load_kind(kind, bundle, args, cfg, out, dummy)
         recs[kind], blobs[kind], models[kind], packs[kind] = rec, blob, model, pack
         # spikes-only must not carry LFP: FuseSequence zeros LFP internally
@@ -2748,6 +2827,11 @@ def parse_args(argv=None):
     p.add_argument("--horizon-ms", type=int, default=None)
     p.add_argument("--seed", type=int, default=SEED0)
     p.add_argument("--checkpoint-dir", default=str(FUSE_CACHE))
+    p.add_argument(
+        "--train-encoder",
+        action="store_true",
+        help="If no LFPFuse checkpoint is found, train a local encoder under LFPFuseDiffusion/cache (never writes LFPFuse/).",
+    )
     p.add_argument("--output-dir", default=str(OUT_ROOT))
     p.add_argument("--resume", action="store_true")
     p.add_argument("--eval-only", action="store_true")
