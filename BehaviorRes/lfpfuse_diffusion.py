@@ -287,6 +287,21 @@ class ResBlock(nn.Module):
         return x + h
 
 
+def align_time(a, t_len, dim=-1):
+    """Pad or crop the last (time) axis so Conv1d x and seq can be concatenated."""
+    if a is None:
+        return None
+    t_len = int(t_len)
+    cur = int(a.size(dim))
+    if cur == t_len:
+        return a
+    if cur > t_len:
+        return a.narrow(dim, 0, t_len)
+    pad_shape = list(a.shape)
+    pad_shape[dim] = t_len - cur
+    return torch.cat([a, a.new_zeros(*pad_shape)], dim=dim)
+
+
 class CondDenoiser(nn.Module):
     """1D residual CNN over (B, C, T) with FiLM from t and optional global context.
 
@@ -316,6 +331,7 @@ class CondDenoiser(nn.Module):
         if seq is not None:
             if seq.dim() == 2:
                 seq = seq.unsqueeze(1)
+            seq = align_time(seq, x.size(-1))
             x = torch.cat([x, seq], dim=1)
         elif self.seq_ch:
             x = torch.cat([x, x.new_zeros(x.size(0), self.seq_ch, x.size(-1))], dim=1)
@@ -365,6 +381,7 @@ def ddim_sample(model, shape, alpha_bar, n_samples, ddim_steps, glob=None, seq=N
         glob = glob.repeat_interleave(n_samples, 0)
     if seq is not None:
         seq = seq.repeat_interleave(n_samples, 0)
+        seq = align_time(seq, t_len)
     x = torch.randn(b * n_samples, c, t_len, device=dev)
     ab = torch.as_tensor(alpha_bar, device=dev)
     times = ddim_times(len(ab), ddim_steps)
@@ -1571,16 +1588,20 @@ def run_experiment_1(ctx):
 # ---------------------------------------------------------------------------
 
 
-def stack_latents(rows, key):
-    T = max(r[key].shape[0] for r in rows)
+def stack_latents(rows, key, T=None):
+    T = int(T) if T is not None else max(r[key].shape[0] for r in rows)
     D = rows[0][key].shape[-1]
     x = np.zeros((len(rows), T, D), np.float32)
     m = np.zeros((len(rows), T), bool)
     for i, r in enumerate(rows):
-        t = r[key].shape[0]
-        x[i, :t] = r[key]
-        m[i, :t] = r["mask"]
+        t = min(int(r[key].shape[0]), T)
+        x[i, :t] = r[key][:t]
+        m[i, :t] = r["mask"][:t]
     return x, m
+
+
+def max_latent_T(rows, key="out"):
+    return max(int(r[key].shape[0]) for r in rows)
 
 
 def align_rows(a, b):
@@ -1708,12 +1729,18 @@ def run_experiment_2(ctx):
         log("  skip exp2: not enough aligned trials")
         return []
     blob = ctx["blobs"]["fused"]
-    zs_tr, m_tr = stack_latents(rows_s_tr, "out")
-    zl_tr, _ = stack_latents(rows_l_tr, "out")
-    yz_tr, _ = stack_latents([{**r, "out": r["y_z"][:, None]} for r in rows_s_tr], "out")
+    T = max(
+        max_latent_T(rows_s_tr),
+        max_latent_T(rows_l_tr),
+        max_latent_T(rows_s_te),
+        max_latent_T(rows_l_te),
+    )
+    zs_tr, m_tr = stack_latents(rows_s_tr, "out", T)
+    zl_tr, _ = stack_latents(rows_l_tr, "out", T)
+    yz_tr, _ = stack_latents([{**r, "out": r["y_z"][:, None]} for r in rows_s_tr], "out", T)
     yz_tr = yz_tr[..., 0]
-    zs_te, m_te = stack_latents(rows_s_te, "out")
-    zl_te, _ = stack_latents(rows_l_te, "out")
+    zs_te, m_te = stack_latents(rows_s_te, "out", T)
+    zl_te, _ = stack_latents(rows_l_te, "out", T)
     ms, ss = fit_latent_scaler(zs_tr, m_tr)
     ml, sl = fit_latent_scaler(zl_tr, m_tr)
     zs_trz, zl_trz = apply_scaler(zs_tr, ms, ss), apply_scaler(zl_tr, ml, sl)
@@ -1722,7 +1749,7 @@ def run_experiment_2(ctx):
     torch.save(readout.state_dict(), exp / "checkpoints" / "frozen_readout.pt")
     # imputation models: det + diffusion Z_L | Z_S and Z_S | Z_L
     alpha_bar = cosine_alpha_bar(cfg["diff_steps"])
-    T, D = zs_trz.shape[1], zs_trz.shape[2]
+    D = zs_trz.shape[2]
     def fit_imputer(src, tgt, name):
         ds = DiffDS(tgt.transpose(0, 2, 1), m_tr, seq=src.transpose(0, 2, 1))
         ld = {"train": make_loader(ds, min(cfg["batch"], len(ds)), True, cfg["seed"]), "val": make_loader(ds, min(cfg["batch"], len(ds)), False, cfg["seed"])}
@@ -1757,7 +1784,8 @@ def run_experiment_2(ctx):
 
     def sample_mod(model, src_z, n_samples):
         seq = torch.as_tensor(src_z.transpose(0, 2, 1), device=ctx["dev"])  # B,D,T
-        samp = ddim_sample(model, (src_z.shape[0], D, T), alpha_bar, n_samples, cfg["ddim_steps"], seq=seq, z_clip=cfg["residual_z_clip"])
+        t_len = int(src_z.shape[1])
+        samp = ddim_sample(model, (src_z.shape[0], D, t_len), alpha_bar, n_samples, cfg["ddim_steps"], seq=seq, z_clip=cfg["residual_z_clip"])
         return samp.cpu().numpy()  # B,S,D,T
 
     gen_l = sample_mod(diff_l, zs_tez, min(8, cfg["n_samples"]))
@@ -2088,14 +2116,15 @@ def run_experiment_6(ctx):
     if not tr or "zc" not in tr[0]:
         log("  skip exp6: private latents missing")
         return []
-    zc, m = stack_latents(tr, "zc")
-    zs, _ = stack_latents(tr, "zs")
-    zl, _ = stack_latents(tr, "zl")
-    yz, _ = stack_latents([{**r, "zc": r["y_z"][:, None]} for r in tr], "zc")
+    T = max(max_latent_T(tr, "zc"), max_latent_T(te, "zc"))
+    zc, m = stack_latents(tr, "zc", T)
+    zs, _ = stack_latents(tr, "zs", T)
+    zl, _ = stack_latents(tr, "zl", T)
+    yz, _ = stack_latents([{**r, "zc": r["y_z"][:, None]} for r in tr], "zc", T)
     yz = yz[..., 0]
-    zc_t, m_t = stack_latents(te, "zc")
-    zs_t, _ = stack_latents(te, "zs")
-    zl_t, _ = stack_latents(te, "zl")
+    zc_t, m_t = stack_latents(te, "zc", T)
+    zs_t, _ = stack_latents(te, "zs", T)
+    zl_t, _ = stack_latents(te, "zl", T)
     mean = {"zc": zc[m].mean(0), "zs": zs[m].mean(0), "zl": zl[m].mean(0)}
 
     def fill(z, key):
@@ -2170,7 +2199,6 @@ def run_experiment_6(ctx):
     # conditional diffusion for private components
     alpha_bar = cosine_alpha_bar(cfg["diff_steps"])
     D = zs.shape[-1]
-    T = zs.shape[1]
     def fit_priv(target, cond_seq, name):
         ds = DiffDS(target.transpose(0, 2, 1), m, seq=cond_seq.transpose(0, 2, 1))
         ld = {"train": make_loader(ds, min(cfg["batch"], len(ds)), True, cfg["seed"]), "val": make_loader(ds, min(cfg["batch"], len(ds)), False, cfg["seed"])}
@@ -2183,8 +2211,9 @@ def run_experiment_6(ctx):
     n_s = min(8, cfg["n_samples"])
     seq_s = torch.as_tensor(np.concatenate([zc_t, zl_t], -1).transpose(0, 2, 1), device=ctx["dev"])
     seq_l = torch.as_tensor(np.concatenate([zc_t, zs_t], -1).transpose(0, 2, 1), device=ctx["dev"])
-    samp_s = ddim_sample(m_s, (len(te), D, T), alpha_bar, n_s, cfg["ddim_steps"], seq=seq_s, z_clip=cfg["residual_z_clip"]).cpu().numpy()
-    samp_l = ddim_sample(m_l, (len(te), D, T), alpha_bar, n_s, cfg["ddim_steps"], seq=seq_l, z_clip=cfg["residual_z_clip"]).cpu().numpy()
+    t_te = int(zc_t.shape[1])
+    samp_s = ddim_sample(m_s, (len(te), D, t_te), alpha_bar, n_s, cfg["ddim_steps"], seq=seq_s, z_clip=cfg["residual_z_clip"]).cpu().numpy()
+    samp_l = ddim_sample(m_l, (len(te), D, t_te), alpha_bar, n_s, cfg["ddim_steps"], seq=seq_l, z_clip=cfg["residual_z_clip"]).cpu().numpy()
     # sensitivity: variance of decoded y across samples
     def decode_stack(samp, which):
         outs = []
