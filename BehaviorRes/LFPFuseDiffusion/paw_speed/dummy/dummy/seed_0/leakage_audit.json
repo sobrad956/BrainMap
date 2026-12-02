@@ -1,0 +1,88 @@
+{
+  "generated_at": "2026-12-02T12:00:40.800803+00:00",
+  "dummy": 1,
+  "allow_offline_features": 0,
+  "bin_ms": 20,
+  "lfp_bands": [
+    "delta",
+    "theta",
+    "alpha",
+    "beta",
+    "low_gamma",
+    "high_gamma"
+  ],
+  "band_hz": {
+    "delta": [
+      0.5,
+      4
+    ],
+    "theta": [
+      4,
+      8
+    ],
+    "alpha": [
+      8,
+      13
+    ],
+    "beta": [
+      13,
+      30
+    ],
+    "low_gamma": [
+      30,
+      55
+    ],
+    "high_gamma": [
+      65,
+      100
+    ]
+  },
+  "findings": [
+    {
+      "source": "build_lfp_features.py",
+      "issue": "sosfiltfilt + Hilbert envelope for power_car_s20",
+      "causal": 0,
+      "used": 1,
+      "note": "Stored LFP bandpower is zero-phase. Exp 1 LFP/fused conditioning is an OFFLINE pilot, not online anticipation."
+    },
+    {
+      "source": "Modelv1.CausalTransformer / FuseSequence temporal=transformer",
+      "issue": "lower-triangular attention over time",
+      "causal": 1,
+      "used": 1,
+      "note": "Given features at bins \u2264 cutoff, hidden[t] does not mix future neural bins. Truncating the sequence is equivalent for this backbone."
+    },
+    {
+      "source": "LFPEncoder instant",
+      "issue": "per-bin MLP, no temporal mix",
+      "causal": 1,
+      "used": 1,
+      "note": "Causal given the (noncausal) bandpower features."
+    },
+    {
+      "source": "y scaler / lfp z-score / geometry stats",
+      "issue": "fit on train split only",
+      "causal": 1,
+      "used": 1
+    },
+    {
+      "source": "forecast cutoffs",
+      "issue": "chosen from sequence length, independent of future onset",
+      "causal": 1,
+      "used": 1,
+      "note": "True RT is never a conditioner in Exp 1 or Exp 6 resampling. Exp 3 may condition on full Y because generation is the goal."
+    },
+    {
+      "source": "FuseHead private",
+      "issue": "shared/private latents are statistical, not biologically identifiable",
+      "causal": 1,
+      "used": 1
+    }
+  ],
+  "online_claim_allowed": 0,
+  "exp1_lfp_label": "offline_lfp_features",
+  "history_ms": 160,
+  "horizon_ms": 320,
+  "encoder": "hard_{concat|private}_atlas_instant_transformer",
+  "onset_definition": "sticky paw-speed |y|\u2265150.0 px/s for 2 bins of 20 ms; not IBL firstMovement"
+}

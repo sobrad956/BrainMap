@@ -1,0 +1,2 @@
+n_trials_corpus,n_mice_corpus,n_sessions_corpus,n_train,n_val,n_test,eval,fold_id,note,lfp_bands
+36,2,3,24,3,9,PILOT,dummy,dummy session-tail 25% (LTO k=0 on short sessions),"['delta', 'theta', 'alpha', 'beta', 'low_gamma', 'high_gamma']"

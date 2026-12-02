@@ -1268,7 +1268,7 @@ def write_job_figures(pack, samples_raw, meta, cfg, jdir, input_name, eval_name)
     np.savez_compressed(Path(jdir) / "sample_onsets.npz", onset_s=on.astype(np.float32))
 
 
-def fig_compare_onset(jobs_root, out_dir):
+def fig_compare_onset(jobs_root, out_dir, wanted=None):
     """Spikes-only vs fused onset histograms on matched windows."""
     spikes = lfp = fused = None
     for p in sorted(Path(jobs_root).glob("*")):
@@ -1277,6 +1277,8 @@ def fig_compare_onset(jobs_root, out_dir):
         if not w.exists() or not so.exists():
             continue
         df = pd.read_csv(w)
+        if wanted and "eval" in df.columns and str(df["eval"].iloc[0]) not in wanted:
+            continue
         on = np.load(so)["onset_s"]
         inp = str(df["input"].iloc[0]) if "input" in df.columns else p.name
         if "spike_lfp" in p.name or inp == "spike_lfp":
@@ -1927,27 +1929,51 @@ def run_dummy(device="auto"):
     log(f"dummy ok  {len(rows)} score rows  {out / 'scores.csv'}")
 
 
+def _wanted_evals(out_root):
+    cfg_path = Path(out_root) / "experiment_config.json"
+    if not cfg_path.exists():
+        return None
+    blob = json.loads(cfg_path.read_text())
+    ev = blob.get("evals")
+    if not ev:
+        return None
+    return {str(x) for x in ev}
+
+
+def _filter_eval(df, wanted):
+    if df is None or df.empty or not wanted or "eval" not in df.columns:
+        return df
+    keep = df["eval"].astype(str).isin(wanted)
+    dropped = int((~keep).sum())
+    if dropped:
+        log(f"  aggregate dropped {dropped} rows from other evals {sorted(set(df.loc[~keep, 'eval'].astype(str)))}")
+    return df.loc[keep].reset_index(drop=True)
+
+
 def aggregate_all(out_root):
     out_root = Path(out_root)
+    wanted = _wanted_evals(out_root)
     scores = slurm_utils.aggregate_scores(out_root, dest_name="scores.csv")
+    scores = _filter_eval(scores, wanted)
+    scores.to_csv(out_root / "scores.csv", index=False)
     windows = []
     for p in sorted((out_root / "jobs").glob("*/windows.csv")):
         df = pd.read_csv(p)
         windows.append(df)
     if windows:
-        w = pd.concat(windows, ignore_index=True)
+        w = _filter_eval(pd.concat(windows, ignore_index=True), wanted)
         w.to_csv(out_root / "windows.csv", index=False)
         log(f"wrote {out_root / 'windows.csv'}  ({len(w)} windows)")
     strata = []
     for p in sorted((out_root / "jobs").glob("*/strata.csv")):
         strata.append(pd.read_csv(p))
     if strata:
-        s = pd.concat(strata, ignore_index=True)
+        s = _filter_eval(pd.concat(strata, ignore_index=True), wanted)
         s.to_csv(out_root / "strata.csv", index=False)
     figdir = out_root / "figures"
     figdir.mkdir(parents=True, exist_ok=True)
     _setup_mpl()
-    fig_compare_onset(out_root / "jobs", figdir)
+    fig_compare_onset(out_root / "jobs", figdir, wanted=wanted)
     fig_compare_mae(scores, figdir)
     # Brier comparison if multiple inputs
     if "input" in scores.columns:

@@ -1,0 +1,12 @@
+experiment,split,fold,seed,model,latent_component,n_trials,n_mice,n_sessions,r2,rmse,mae,onset_mae,onset_bias
+6,dummy,dummy,0,ablation_all,all,9,2,3,-0.06158759551177094,111.80138403285666,84.56214859750536,0.36,-0.36
+6,dummy,dummy,0,ablation_shared_only,shared_only,9,2,3,-0.06191011238694785,111.8183907633643,84.57039329740736,0.36,-0.36
+6,dummy,dummy,0,ablation_shared_spike,shared_spike,9,2,3,-0.061916976463812855,111.81875194252225,84.57063468297322,0.36,-0.36
+6,dummy,dummy,0,ablation_shared_lfp,shared_lfp,9,2,3,-0.061580668103128046,111.8010188319898,84.56190737088521,0.36,-0.36
+6,dummy,dummy,0,ablation_spike_private,spike_private,9,2,3,-0.0619292110353019,111.81938451786831,84.57064445813496,0.36,-0.36
+6,dummy,dummy,0,ablation_lfp_private,lfp_private,9,2,3,-0.061592572039717686,111.80163393681359,84.56196072366502,0.36,-0.36
+6,dummy,dummy,0,ablation_both_private,both_private,9,2,3,-0.06159969709617344,111.80200966041733,84.56218364503648,0.36,-0.36
+6,dummy,dummy,0,resample_spike_private,zs_private,9,2,3,-0.060607071119283616,111.65366152022256,,0.36,
+6,dummy,dummy,0,resample_lfp_private,zl_private,9,2,3,-0.06257358072015222,111.70565302840066,,0.3555555555555555,
+6,dummy,dummy,0,gauss_spike_private,zs_gauss,9,2,3,-0.06156543007018289,111.80023371200396,,0.36,
+6,dummy,dummy,0,gauss_lfp_private,zl_gauss,9,2,3,-0.061467649533659935,111.79508577236854,,0.36,
