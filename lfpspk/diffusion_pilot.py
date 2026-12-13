@@ -6,7 +6,8 @@
 
 The submitter queues CPU extraction -> GPU array -> verified mouse summaries.
 No submission/network access by default. Trusted local BehaviorRes pickles only.
-Use LFPSPK_LEGACY_ROOT if BehaviorRes is not a sibling. For offline extraction,
+Default legacy root is BrainMap/BehaviorRes; override with LFPSPK_LEGACY_ROOT.
+For offline extraction,
 data_cache/diffusion_raw/<eid>/<probe>/ contains voltage.npy (samples x raw
 channels, volts), fs.npy (scalar Hz), rawInd.npy (sorted channel -> raw index),
 and sync.npy (monotonic pairs of probe seconds, session seconds).
@@ -48,7 +49,17 @@ from torch import nn
 
 ROOT = repo_root()
 SCRIPT = Path(__file__).resolve()
-DATA = Path(os.environ.get("LFPSPK_LEGACY_ROOT", ROOT.parent / "BehaviorRes")).resolve()
+
+
+def _default_behavior_res() -> Path:
+    """Resolve BrainMap/BehaviorRes (not a bare Desktop/BehaviorRes sibling)."""
+    parent = ROOT.parent
+    if parent.name == "BrainMap":
+        return parent / "BehaviorRes"
+    return parent / "BrainMap" / "BehaviorRes"
+
+
+DATA = Path(os.environ.get("LFPSPK_LEGACY_ROOT", _default_behavior_res())).resolve()
 DT = 0.020
 BANDS = ((0.5, 4), (4, 8), (8, 13), (13, 30), (30, 55), (65, 100))
 POWER = len(BANDS)
