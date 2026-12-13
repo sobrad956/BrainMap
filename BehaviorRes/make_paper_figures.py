@@ -6,6 +6,7 @@ LFPFuse/paw_speed/scores.csv, and lfp_vs_spikes_analysis.json only.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import shutil
@@ -234,8 +235,28 @@ def pad_row(arr, n=NB):
     return out
 
 
+def fill_wait_still(row, onset, n_bins=None, dt=DT):
+    """Draw pre-onset tracker holes as still (0 px/s). Trial-ended bins after onset stay NaN."""
+    out = np.asarray(row, dtype=np.float64).copy()
+    onset_ok = onset is not None and np.isfinite(onset)
+    if onset_ok:
+        end = min(out.size, max(0, int(np.floor(float(onset) / dt + 1e-12))))
+    elif n_bins is not None:
+        end = min(out.size, int(n_bins))
+    else:
+        return out
+    sl = out[:end]
+    sl[~np.isfinite(sl)] = 0.0
+    return out
+
+
+def raw_row(t, kind):
+    arr = t["y"] if kind == "y" else t[f"pred_{kind}"]
+    return fill_wait_still(pad_row(arr), t["onset_true"], t["n_bins"])
+
+
 def heat_matrix(trials, kind):
-    mat = np.vstack([pad_row(t["y"] if kind == "y" else t[f"pred_{kind}"]) for t in trials])
+    mat = np.vstack([raw_row(t, kind) for t in trials])
     mat = np.clip(mat, 0.0, VMAX)
     return mat
 
@@ -243,8 +264,8 @@ def heat_matrix(trials, kind):
 def abserr_matrix(trials, inp):
     rows = []
     for t in trials:
-        y = pad_row(t["y"])
-        p = pad_row(t[f"pred_{inp}"])
+        y = raw_row(t, "y")
+        p = raw_row(t, inp)
         e = np.abs(p - y)
         e[~np.isfinite(y) | ~np.isfinite(p)] = np.nan
         rows.append(e)
@@ -593,6 +614,12 @@ def fig01_heatmaps(trials, st):
         ("Predicted · LFP", heat_matrix(trials, "lfp")),
         ("Predicted · spikes+LFP", heat_matrix(trials, "spike_lfp")),
     ]
+    e_s = abserr_matrix(trials, "spikes")
+    e_f = abserr_matrix(trials, "spike_lfp")
+    delta = e_f - e_s
+    vmax_e = np.nanpercentile(np.concatenate([e_s.ravel(), e_f.ravel()]), 95)
+    vmax_e = max(400.0, float(vmax_e))
+    dlim = vmax_e * 0.6
     win_rgb = {
         "spikes": mpl.colors.to_rgb(C["spikes"]),
         "lfp": mpl.colors.to_rgb(C["lfp"]),
@@ -603,14 +630,18 @@ def fig01_heatmaps(trials, st):
     win_img = np.array([win_rgb[winner_of(t)] for t in trials], dtype=float)[:, None, :]
     n = len(trials)
     ons = np.array([t["onset_true"] for t in trials], float)
-    fig = plt.figure(figsize=(11.4, 7.2))
-    gs = GridSpec(
-        1, 5, figure=fig, width_ratios=[0.045, 1, 1, 1, 1],
-        wspace=0.08, left=0.07, right=0.86, top=0.86, bottom=0.14,
+    fig = plt.figure(figsize=(15.2, 7.2))
+    outer = GridSpec(
+        1, 2, figure=fig, width_ratios=[4.45, 1.28],
+        wspace=0.18, left=0.05, right=0.97, top=0.86, bottom=0.16,
     )
+    gs_sp = outer[0].subgridspec(
+        1, 6, width_ratios=[0.045, 1, 1, 1, 1, 0.06], wspace=0.08,
+    )
+    gs_er = outer[1].subgridspec(1, 2, width_ratios=[1, 0.09], wspace=0.08)
     cmap = SPEED_CMAP.copy()
     cmap.set_bad("#f2f2f2")
-    axw = fig.add_subplot(gs[0, 0])
+    axw = fig.add_subplot(gs_sp[0, 0])
     axw.imshow(
         win_img, aspect="auto", interpolation="nearest", extent=[0, 1, n, 0],
     )
@@ -622,7 +653,7 @@ def fig01_heatmaps(trials, st):
     axw.spines["right"].set_visible(True)
     im = None
     for i, (title, mat) in enumerate(mats):
-        ax = fig.add_subplot(gs[0, i + 1])
+        ax = fig.add_subplot(gs_sp[0, i + 1])
         im = ax.imshow(
             mat, aspect="auto", cmap=cmap, vmin=0, vmax=VMAX,
             interpolation="nearest", extent=[0, TMAX, n, 0],
@@ -637,25 +668,53 @@ def fig01_heatmaps(trials, st):
         ax.set_yticklabels([])
         ax.spines["top"].set_visible(True)
         ax.spines["right"].set_visible(True)
-    cax = fig.add_axes([0.88, 0.14, 0.016, 0.72])
+    cax = fig.add_subplot(gs_sp[0, 5])
     cb = fig.colorbar(im, cax=cax)
     cb.set_label("Paw speed (px/s)")
     cb.outline.set_linewidth(0.4)
+
+    dmap = DELTA_CMAP.copy()
+    dmap.set_bad("#f2f2f2")
+    axd = fig.add_subplot(gs_er[0, 0])
+    imd = axd.imshow(
+        delta, aspect="auto", cmap=dmap,
+        norm=TwoSlopeNorm(vmin=-dlim, vcenter=0.0, vmax=dlim),
+        interpolation="nearest", extent=[0, TMAX, n, 0],
+    )
+    axd.plot(np.clip(ons, 0, TMAX), np.arange(n) + 0.5, color="white", lw=0.7, alpha=0.85)
+    axd.plot(np.clip(ons, 0, TMAX), np.arange(n) + 0.5, color="#111", lw=0.3, alpha=0.85)
+    axd.set_xlim(0, TMAX)
+    axd.set_ylim(n, 0)
+    axd.set_title("Δ |error|  (fused − spikes)", pad=4)
+    axd.set_xlabel("Time from stimOn (s)")
+    axd.set_yticks([1, 50, 100, 150, 200, n])
+    axd.set_yticklabels([])
+    axd.spines["top"].set_visible(True)
+    axd.spines["right"].set_visible(True)
+    caxd = fig.add_subplot(gs_er[0, 1])
+    cbd = fig.colorbar(imd, cax=caxd)
+    cbd.set_label("Fused better  ←  →  spikes better")
+    cbd.outline.set_linewidth(0.4)
+
     handles = [
         Patch(facecolor=C["spikes"], label="Spikes highest trial R²"),
         Patch(facecolor=C["lfp"], label="LFP highest"),
         Patch(facecolor=C["spike_lfp"], label="Spikes+LFP highest"),
         Line2D([0], [0], color="#111", lw=1.1, label="True sticky onset"),
     ]
-    fig.legend(handles=handles, loc="lower center", ncol=4, bbox_to_anchor=(0.47, 0.02), frameon=False)
+    fig.legend(handles=handles, loc="lower left", ncol=4, bbox_to_anchor=(0.05, 0.015), frameon=False)
     d = st["pairs"]["fuse_minus_spikes"]
     fig.suptitle(
         "Figure 1. True movement walks with wait time. Predicted movement is a ~150 ms stimOn-aligned reach.\n"
         f"Spikes+LFP vs spikes, this fold: median Δ trial R² = {d['median_delta']:+.3f}, {p_fmt(d['wilcoxon']['p'])} "
-        f"({st['n_fuse_gt_spikes']}/{n} trials fused better).",
+        f"({st['n_fuse_gt_spikes']}/{n} trials fused better). Right: Δ|error| (fused − spikes); blue = fused closer.",
         fontsize=10, y=0.98,
     )
-    add_fold_banner(fig, "Left strip: which input won that trial. Color clipped at 1600 px/s. Grey = trial ended.")
+    add_fold_banner(
+        fig,
+        "Left strip: which input won that trial. Speed clipped at 1600 px/s. "
+        "Grey = trial ended. Pre-onset tracker holes drawn as still (0 px/s).",
+    )
     savefig(fig, "fig01_rt_sorted_heatmaps")
 
 
@@ -1357,11 +1416,8 @@ def write_captions(st):
 RightContra paw-speed decoding · IBL Brain Wide Map · 20 ms bins
 All Figure 1–5, 9B, 10 panels are ONE LTO block: lto05, hard-private atlas instant transformer, n=265 holdout trials (n_train=4857, n_val=662). They are not full CV.
 
-Figure 1. RT-sorted paw-speed heatmaps.
-Each row is one holdout trial, sorted by true sticky movement onset (150 px/s for 40 ms). Color is contralateral paw speed, clipped at 1600 px/s. White overlay is true onset. Left strip: which input had the highest trial R². True movement walks down and right as waits get longer. Spike, LFP, and fused predictions stay in a vertical stripe near 150 ms. That is the timing-template result.
-
-Figure 1b. Absolute error, same sort.
-Blue in the rightmost panel means spikes+LFP is closer to truth than spikes at that bin.
+Figure 1. RT-sorted paw-speed heatmaps plus fused−spikes error.
+Each row is one holdout trial, sorted by true sticky movement onset (150 px/s for 40 ms). The first four panels are contralateral paw speed, clipped at 1600 px/s, with the paw-speed colorbar grouped to those panels. The fifth panel is Δ|error| (fused − spikes) from the former Figure 1b, with its own diverging colorbar: blue = fused closer to truth, red = spikes closer. White overlay is true onset. Left strip: which input had the highest trial R². True movement walks down and right as waits get longer. Spike, LFP, and fused predictions stay in a vertical stripe near 150 ms. Pre-onset tracker NaNs are drawn as still (0 px/s); grey after onset is trial ended.
 
 Figure 2. Mean traces by true-onset quintile.
 Top: aligned to stimulus onset. Bottom: aligned to true movement onset. True peaks walk with RT (top) and sit at 0 (bottom). Predicted peaks stay put after stimOn and therefore sit before onset for late-RT quintiles.
@@ -1404,7 +1460,7 @@ Use the 300 dpi PNGs in slides. @2x PNGs are 600 dpi.
 
 Main story
 ----------
-fig01_rt_sorted_heatmaps   the punch figure (true / spikes / LFP / fused)
+fig01_rt_sorted_heatmaps   the punch figure (true / spikes / LFP / fused + fused−spikes Δ|error|)
 fig04_paired_statistics    Wilcoxon / bootstrap: is fused different from spikes?
 fig07_clean_cv_transfer    the honest generalization result
 fig06_fuse_architectures   concat vs gate vs residual vs xattn vs private
@@ -1412,7 +1468,7 @@ fig08_bands_attention_timing  |W|, attention lift, temporal lag
 
 Also
 ----
-fig01b_absolute_error
+fig01b_absolute_error      optional 4-panel |error| companion (not the punch figure)
 fig02_quintile_traces
 fig03_onset_identity
 fig05_time_resolved_error
@@ -1444,43 +1500,53 @@ def jsonable(obj):
     return obj
 
 
-def main():
+def main(only=None):
     configure_mpl()
-    if OUT.exists():
-        shutil.rmtree(OUT)
-    OUT.mkdir(parents=True)
+    only = set(only or [])
+    full = not only
+    if full:
+        if OUT.exists():
+            shutil.rmtree(OUT)
+        OUT.mkdir(parents=True)
+    else:
+        OUT.mkdir(parents=True, exist_ok=True)
     packs = {k: load_pack(v) for k, v in JOBS_BY_INPUT.items()}
     trials = align_trials(packs)
     if len(trials) != 265:
         print(f"warning: aligned n={len(trials)} (expected 265)")
     st = compute_stats(trials)
-    scores = pd.read_csv(SCORES)
-    analysis = json.loads(ANALYSIS.read_text())
+    scores = pd.read_csv(SCORES) if full else None
+    analysis = json.loads(ANALYSIS.read_text()) if full else None
 
-    fig01_heatmaps(trials, st)
-    fig01b_error(trials, st)
-    fig02_quintiles(trials)
-    fig03_onset(trials, st)
-    fig04_stats(trials, st)
-    fig05_time(st)
-    fig06_architectures(scores)
-    fig07_clean(analysis)
-    fig08_bands(analysis, scores)
-    fig09_gamma(scores, st)
-    fig10_traces(trials)
-    write_captions(st)
-    (OUT / "STATS.json").write_text(json.dumps(jsonable(st), indent=2))
-
-    if ZIP_PATH.exists():
-        ZIP_PATH.unlink()
-    shutil.make_archive(str(ZIP_PATH.with_suffix("")), "zip", OUT)
+    if full or "fig01" in only:
+        fig01_heatmaps(trials, st)
+    if full:
+        fig01b_error(trials, st)
+        fig02_quintiles(trials)
+        fig03_onset(trials, st)
+        fig04_stats(trials, st)
+        fig05_time(st)
+        fig06_architectures(scores)
+        fig07_clean(analysis)
+        fig08_bands(analysis, scores)
+        fig09_gamma(scores, st)
+        fig10_traces(trials)
+        write_captions(st)
+        (OUT / "STATS.json").write_text(json.dumps(jsonable(st), indent=2))
+        if ZIP_PATH.exists():
+            ZIP_PATH.unlink()
+        shutil.make_archive(str(ZIP_PATH.with_suffix("")), "zip", OUT)
     print(f"n_trials={len(trials)}")
     print("concat R²", st["concat_r2"])
     d = st["pairs"]["fuse_minus_spikes"]
     print("fused vs spikes", d)
     print("wrote", OUT)
-    print("zip", ZIP_PATH)
+    if full:
+        print("zip", ZIP_PATH)
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", nargs="*", default=None)
+    args = ap.parse_args()
+    main(only=args.only)

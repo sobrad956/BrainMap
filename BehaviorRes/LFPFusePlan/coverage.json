@@ -1,0 +1,75 @@
+{
+  "produced_now": {
+    "fig01": "Cohort flow from documented counts; RT histogram and RT-sorted heatmap from lto05. No contrast split (holdout CSV has no contrast).",
+    "fig02": "Signed error, paired \u0394 vs RT, mouse forest on late trials, dispersion/misses. Primary block is lto05 n=265.",
+    "fig03": "Risk-set counts and empirical hazard from observed onsets; retrospective sticky-onset alarms from existing speed models.",
+    "fig04": "Encoder |W| band shares and one-session attention lag. High-\u03b3 ablation on onset MAE if both packs pair.",
+    "fig05": "ExperimentsClean full CV concat R\u00b2 and trial win rates from lfp_vs_spikes_analysis.json.",
+    "fig07": "LFPFuse hard instant-transformer fuse-head concat R\u00b2 on the three existing holdouts.",
+    "fig08": "Parent paw-identity table, lab mains, leakage status. No CCF render.",
+    "extended": "Heatmaps, detector sensitivity, LSO/LMO private (same mouse), diffusion Exp 1 summary."
+  },
+  "not_produced_needs_data_not_models": {
+    "trials.parquet": "Full-corpus RT \u00d7 contrast \u00d7 mouse, pose validity, stored vs anatomical paw re-extraction.",
+    "units/channels table": "CCF coverage, layer yield, unit-to-channel distance, per-session SNR for 52 sessions.",
+    "raw LFP": "Multitaper spectrograms, beta bursts, impulse-response of current filtfilt pipeline.",
+    "LFP QC": "inspect.json covers 4 sessions; plan asks for all eligible sessions."
+  },
+  "not_produced_needs_new_models": {
+    "exp1_full_cv": {
+      "why": "hard-private atlas-instant transformer exists only for LTO block 5, LSO cef05f87, LMO PL033.",
+      "need": "Same locked architecture on all 20 LTO blocks and remaining LSO/LMO folds, spikes / LFP / fused, inner-val only."
+    },
+    "exp2_causal_hazard": {
+      "why": "No discrete-time hazard predictions exist. Speed-decoder onset is retrospective and uses offline LFP.",
+      "need": "Causal LFP features (one-sided anti-alias, IIR or trailing power, prefix-invariance test) + prior-only, prior+spikes, prior+LFP, prior+both logistic/GAM then GRU/Transformer landmark heads. Horizons 20\u2013250 ms, primary 100 ms. Matched risk rows."
+    },
+    "exp3_spectra_bands": {
+      "why": "Weights \u2260 physiology. No burst table, no band-lesion timing models.",
+      "need": "Raw-field multitaper/wavelet on matched trials; burst detectors from training baselines; retrain all-band / leave-one-band-out / low vs gamma / broadband controls on the locked timing model."
+    },
+    "exp4_controls": {
+      "why": "No unit-subset, history-matched, residual-LFP, shuffle, or behavior-covariate models.",
+      "need": "Spike-count subsampling (repeated), MOp/MOs-only LFP vs all motor channels, causal rate kernels matched to LFP history, cross-fitted LFP residual readout, within-session LFP shuffle, elapsed-time/contrast/side/block + wheel/other-paw/face if video exists."
+    },
+    "exp5_state": {
+      "why": "No saved latents or train-only PCA/dPCA/PSID.",
+      "need": "Train-only factor models per recording, equal latent dim by inner CV, still-vs-impending axis, held-out distance-to-onset-state, CCA/shared-private factors."
+    },
+    "exp6_two_stage": {
+      "why": "Existing private fusion is a speed decoder, not hazard+speed.",
+      "need": "Causal two-stage (shared/private state, onset hazard head, speed head) vs direct fusion vs private fusion on the same intersection; no true onset at inference."
+    }
+  },
+  "lto05_timing_stats": {
+    "n_pairs_all": 200,
+    "p_all": 1.811375531049181e-08,
+    "rb_all": 0.45880597014925373,
+    "n_pairs_late": 19,
+    "p_late": 1.9073486328125e-05,
+    "mouse_boot_late_ms": [
+      116.24375,
+      276.0,
+      369.38062499999995
+    ],
+    "mouse_boot_typical_ms": [
+      3.760575296108301,
+      11.196741854636596,
+      20.10165945165945
+    ],
+    "n_mice_late": 10,
+    "n_true_onset": 265,
+    "n_holdout": 265,
+    "n_true": 265,
+    "n_pred_spikes": 265,
+    "n_pred_lfp": 262,
+    "n_pred_fused": 262,
+    "n_pairs_onset_spikes_fused": 262
+  },
+  "caveats": [
+    "lto05 is one 5% session block, not confirmatory CV.",
+    "LSO/LMO private holdouts are mouse PL033, not a new population.",
+    "Median onset |error| of 40 ms is the 20 ms bin clock, not a wait model.",
+    "Clean CV already shows fusion failing to transfer; Fig 2 cannot override that without locked full CV."
+  ]
+}
