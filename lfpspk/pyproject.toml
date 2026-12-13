@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lfpspk"
+version = "0.1.0"
+description = "LFP and spike information about movement-onset time in the IBL Brain-Wide Map."
+readme = "docs/CONTRACT.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "lfpspk" }]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.11",
+  "pandas>=2.0,<3",
+  "pyarrow>=14",
+  "statsmodels>=0.14",
+  "scikit-learn>=1.3",
+  "matplotlib>=3.8",
+  "pyyaml>=6.0",
+  "pydantic>=2.6",
+  "ONE-api==3.6.2",
+  "ibllib==4.1.1",
+  "ibl-neuropixel==1.15.1",
+  "iblatlas==1.3.1",
+  "brainwidemap",
+]
+
+[project.optional-dependencies]
+gpu = ["torch"]
+dev = ["ruff>=0.8", "pytest>=8", "pre-commit>=4"]
+
+[project.urls]
+Repository = "https://github.com/int-brain-lab/paper-brain-wide-map"
+
+[tool.hatch.build.targets.wheel]
+packages = ["lfpspk"]
+
+[tool.uv]
+default-groups = []
+
+[tool.uv.sources]
+# uv cannot combine git + editable; pin the resolved commit in uv.lock instead.
+brainwidemap = { git = "https://github.com/int-brain-lab/paper-brain-wide-map.git" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-q", "--strict-markers"]
+markers = [
+  "online: hits the network; never selected by make test",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["lfpspk", "tests"]
+exclude = [".venv", "data_cache", "results"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "W"]
+
+[tool.ruff.format]
+quote-style = "double"

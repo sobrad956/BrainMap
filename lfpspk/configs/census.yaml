@@ -1,0 +1,7 @@
+experiment: census
+min_good_units: 10
+min_qualifying_insertions: 6
+min_mice: 3
+min_labs: 2
+quality_max_bytes: 20000000
+download_quality: true

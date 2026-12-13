@@ -1,0 +1,22 @@
+---
+description: lfpspk conventions, contract, and write paths
+alwaysApply: true
+---
+
+# lfpspk
+
+Before editing, read `docs/CONTRACT.md` and `docs/CONVENTIONS.md`.
+
+- The mouse is the unit of replication. Do not leak train-fit objects to a held-out mouse.
+- Field features are causal (no zero-phase, no centred windows). Legacy copies use `_legacy`.
+- Bins are 20 ms, right-edge.
+- After prompt 11, never edit `registry/` except `registry/locked_access.log` via `allow_locked=True` (prompt 16 only).
+- Analysis artefacts go only under `results/`, `data_cache/`, and generated `docs/`. Source listed as stub in `CONTRACT.md` may still be filled by later prompts.
+- Do not modify analysis code outside this package (including `BehaviorRes/`).
+- Every reported number comes from `results/` with a manifest. Do not type numbers by hand.
+- Do not tune code to match expected results quoted in prompts.
+- Result directories are append-only: an existing file in one is never rewritten, and manifest.json is written exactly once. A later addition is a new file, recorded as one more line of amendments.jsonl (UTC time, git commit, files added with their SHA-256, reason).
+- A run that fails after begin_run is left exactly as it is; nobody deletes, renames or edits it, and its seed is not reused (the retry takes the next seed). Once the cause is known the run is closed with abandon_run and a reason that names the cause. Results are read only from runs whose outcome is completed. Cursor abandons only a run that it started in the current chat; for any other open run it asks me.
+- A completed run whose result is defective or replaced is never edited, renamed or deleted; it is marked with supersede_run and a reason that names the defect. Results are read only from completed runs that nothing supersedes. Cursor supersedes only a run that it replaced in the current chat; for any other run it asks me.
+- A run records code_files and code_tree_sha256 when it begins. After a run that is to be reported, Cursor changes no file under lfpspk, scripts or configs until I have committed and have given Cursor the commit hash; Cursor then attaches it with scripts/attach_code_commit.py and never commits itself. When Cursor quotes a number from a run that has no attached commit, it says code not committed.
+- IBL pins live only in `configs/data.yaml`. All network access goes through `lfpspk.io.one_access`.

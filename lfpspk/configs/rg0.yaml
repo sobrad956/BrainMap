@@ -1,0 +1,11 @@
+experiment: rg0
+n_boot: 10000
+delayed_s: 0.40
+min_spearman_trials: 25
+min_bin_trials: 3
+min_bin_mice: 15
+n_curve_bins: 41
+onset_thr: 150.0
+sticky: 2
+binsize_s: 0.02
+min_bins: 13

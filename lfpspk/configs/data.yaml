@@ -1,0 +1,8 @@
+# IBL data-release pins. These three values live only in this file.
+release: "2023_12"
+aggregate_table_tag: "2024_Q2_IBL_et_al_BWM"
+spike_sorting_revision: "2024-05-06"
+
+cache_dir: data_cache
+openalyx_url: "https://openalyx.internationalbrainlab.org"
+password_env: IBL_OPENALYX_PASSWORD
