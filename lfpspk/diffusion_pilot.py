@@ -6,8 +6,9 @@
 
 The submitter queues CPU extraction -> GPU array -> verified mouse summaries.
 No submission/network access by default. Trusted local BehaviorRes pickles only.
-Default legacy root is BrainMap/BehaviorRes; override with LFPSPK_LEGACY_ROOT.
-For offline extraction,
+Legacy pickles are resolved under BrainMap/BehaviorRes (stale
+Desktop/BehaviorRes or a broken LFPSPK_LEGACY_ROOT is skipped when the
+trials table is missing). For offline extraction,
 data_cache/diffusion_raw/<eid>/<probe>/ contains voltage.npy (samples x raw
 channels, volts), fs.npy (scalar Hz), rawInd.npy (sorted channel -> raw index),
 and sync.npy (monotonic pairs of probe seconds, session seconds).
@@ -51,15 +52,44 @@ ROOT = repo_root()
 SCRIPT = Path(__file__).resolve()
 
 
-def _default_behavior_res() -> Path:
-    """Resolve BrainMap/BehaviorRes (not a bare Desktop/BehaviorRes sibling)."""
+def _behavior_res() -> Path:
+    """Resolve BrainMap/BehaviorRes; ignore a stale Desktop/BehaviorRes env path."""
+    marker = Path("ModelDataRightContra") / "trials.parquet"
+    candidates: list[Path] = []
+    env = os.environ.get("LFPSPK_LEGACY_ROOT")
+    if env:
+        candidates.append(Path(env).expanduser())
+    # diffusion_pilot.py lives at BrainMap/lfpspk/diffusion_pilot.py
+    candidates.append(SCRIPT.parents[1] / "BehaviorRes")
     parent = ROOT.parent
     if parent.name == "BrainMap":
-        return parent / "BehaviorRes"
-    return parent / "BrainMap" / "BehaviorRes"
+        candidates.append(parent / "BehaviorRes")
+    else:
+        candidates.append(parent / "BrainMap" / "BehaviorRes")
+    candidates.extend(
+        (
+            Path("/common/users/so504/Desktop/BrainMap/BehaviorRes"),
+            Path("/Users/Stefan/Desktop/BrainMap/BehaviorRes"),
+        )
+    )
+    ordered: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        path = candidate.resolve()
+        if path in seen:
+            continue
+        seen.add(path)
+        ordered.append(path)
+    for path in ordered:
+        if (path / marker).is_file():
+            return path
+    for path in ordered:
+        if path.name == "BehaviorRes" and "BrainMap" in path.parts:
+            return path
+    return ordered[0]
 
 
-DATA = Path(os.environ.get("LFPSPK_LEGACY_ROOT", _default_behavior_res())).resolve()
+DATA = _behavior_res()
 DT = 0.020
 BANDS = ((0.5, 4), (4, 8), (8, 13), (13, 30), (30, 55), (65, 100))
 POWER = len(BANDS)
