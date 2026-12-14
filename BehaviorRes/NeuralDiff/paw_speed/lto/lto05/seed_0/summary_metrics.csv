@@ -1,0 +1,2 @@
+experiment,method,n_trials,n_mice,r2,rmse,mae,onset_mae,onset_bias,n_train_items,n_test_items,rmse_delta,rmse_theta,rmse_alpha,rmse_beta,rmse_low_gamma,rmse_high_gamma,pearson,rmse_signal
+C,gru_knn,2120,31,0.9208067304974997,0.3912816196680069,,,,19428,2120,0.4598298966884613,0.37764763832092285,0.3811112642288208,0.37945201992988586,0.34399884939193726,0.4056500494480133,0.9208067304975,0.3912816196680069
