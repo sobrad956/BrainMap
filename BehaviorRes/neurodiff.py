@@ -604,6 +604,11 @@ def pack_trial(t, max_e, max_t, k_ee, y_mean, y_std):
     areas_p = np.array(["pad"] * max_e, dtype=object)
     areas_p[:keep_e] = areas[:keep_e]
     lfp_bt = np.transpose(lfp_p, (1, 2, 0))  # E, 6, T
+    # Masked-out bins can still hold NaNs; zero them so RNN/CNN paths stay finite.
+    lfp_bt = np.nan_to_num(lfp_bt, nan=0.0, posinf=0.0, neginf=0.0)
+    spk_p = np.nan_to_num(spk_p, nan=0.0, posinf=0.0, neginf=0.0)
+    cnt_p = np.nan_to_num(cnt_p, nan=0.0, posinf=0.0, neginf=0.0)
+    yz_p = np.nan_to_num(yz_p, nan=0.0, posinf=0.0, neginf=0.0)
     return {
         "lfp": lfp_bt.astype(np.float32),
         "lfp_flat": lfp_bt.reshape(max_e * N_BANDS, max_t).astype(np.float32),
@@ -1029,8 +1034,8 @@ def apply_linear(x, w, b):
 def train_readout(x, y, mask, cfg, dev):
     model = GRUReadout(int(x.shape[1]), hidden=int(cfg["hidden"])).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=float(cfg["lr"]))
-    xt = torch.as_tensor(x, dtype=torch.float32)
-    yt = torch.as_tensor(y, dtype=torch.float32)
+    xt = torch.as_tensor(np.nan_to_num(np.asarray(x), nan=0.0, posinf=0.0, neginf=0.0), dtype=torch.float32)
+    yt = torch.as_tensor(np.nan_to_num(np.asarray(y), nan=0.0, posinf=0.0, neginf=0.0), dtype=torch.float32)
     mt = torch.as_tensor(mask, dtype=torch.bool)
     n = xt.size(0)
     batch = max(1, min(int(cfg["batch"]), n))
@@ -1050,7 +1055,11 @@ def train_readout(x, y, mask, cfg, dev):
 @torch.no_grad()
 def predict_readout(model, x, mask, y_mean, y_std, dev):
     model.eval()
-    xt = torch.as_tensor(x, dtype=torch.float32, device=dev)
+    xt = torch.as_tensor(
+        np.nan_to_num(np.asarray(x), nan=0.0, posinf=0.0, neginf=0.0),
+        dtype=torch.float32,
+        device=dev,
+    )
     pred = model(xt).cpu().numpy()
     return pred * float(y_std) + float(y_mean)
 
@@ -1083,7 +1092,11 @@ def score_y(rows, yhat, rt_edges):
         y = r["y"]
         if int(m.sum()) < 8:
             continue
-        yt, yp = y[m], yh[m]
+        yt, yp = np.asarray(y[m], dtype=np.float64), np.asarray(yh[m], dtype=np.float64)
+        fin = np.isfinite(yt) & np.isfinite(yp)
+        if int(fin.sum()) < 8:
+            continue
+        yt, yp = yt[fin], yp[fin]
         omae, obias = onset_mae(y, yh)
         recs.append(
             {
